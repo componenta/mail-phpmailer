@@ -73,3 +73,5 @@ The adapter opens sockets with an explicit stream context and never extends the 
 The targeted fault suite now includes both incoming reply resource boundaries. The earlier `accept_truncated_reply` mutation of the downstream confirmation check became equivalent on the real transport path after the bounded reader started rejecting malformed replies first. The truncated-reply regression tests remain; the unrestricted Pest mutation analysis still includes the downstream check.
 
 Every multipart/related entity declares its HTML root media type as required by RFC 2387; the first part is the root when no start parameter is present.
+
+The benchmark also measures validated SMTP reply reading over an already-connected local socket pair: a short response, an eight-line EHLO response, a 512-octet line, and a 128-line response. Each operation verifies the exact response and includes the fixture write; DNS, TLS handshakes and remote latency are excluded.
