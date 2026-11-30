@@ -134,6 +134,7 @@ test('attachment filename parameters round trip including short Unicode, quoted 
         new Attachment('a "quoted".bin', "\0\xff"),
         new Attachment(str_repeat('é', 7) . ' %.txt', 'c'),
         new Attachment(str_repeat('é', 22) . '.bin', 'd'),
+        new Attachment(str_repeat('界', 512) . '.bin', 'long filename'),
     ];
     $message = new Message(new Address('from@example.org'), 'x', Body::plain('body'), [new Address('to@example.org')], attachments: $files);
     $wire = (new MimeEncoder())->encode($message, $message->envelope());

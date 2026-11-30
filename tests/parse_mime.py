@@ -13,17 +13,20 @@ def tree(part):
     return [part.get_content_type(), [tree(p) for p in part.iter_parts()]] if part.is_multipart() else part.get_content_type()
 
 for part in message.walk():
-    defects.extend(str(d) or type(d).__name__ for d in part.defects)
     if not part.is_multipart():
         payload = part.get_payload(decode=True)
+        if payload is None:
+            raise ValueError("MIME leaf did not decode to bytes")
         parts.append({
             "type": part.get_content_type(),
             "disposition": part.get_content_disposition(),
             "filename": part.get_filename(),
             "name": part.get_param("name"),
             "cid": part["Content-ID"],
-            "content": base64.b64encode(payload or b"").decode("ascii"),
+            "content": base64.b64encode(payload).decode("ascii"),
         })
+    # Decoding can add base64 defects; collect after get_payload().
+    defects.extend(str(d) or type(d).__name__ for d in part.defects)
     for field in ["Content-Type", "Content-Disposition", "Content-ID"]:
         header = part[field]
         if header is not None:

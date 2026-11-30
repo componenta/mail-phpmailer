@@ -22,9 +22,22 @@ final class CheckedSmtp extends SMTP
      * @param string $command
      * @return int
      */
-    public function client_send($data, $command = '')
+    public function client_send(#[\SensitiveParameter] $data, $command = ''): int
     {
-        $written = parent::client_send($data, $command);
+        if (!is_resource($this->smtp_conn)) {
+            throw new Exception('SMTP write requires an open connection.');
+        }
+        // The parent implementation restores its error handler only on the
+        // normal path. Keep the application handler intact even when a stream
+        // implementation throws, and never log the command or message bytes.
+        set_error_handler(static fn(): bool => true, E_WARNING);
+        try {
+            $written = fwrite($this->smtp_conn, $data);
+        } catch (\Throwable) {
+            throw new Exception('SMTP write failed.');
+        } finally {
+            restore_error_handler();
+        }
         if (!is_int($written) || $written !== strlen($data)) {
             throw new Exception('Incomplete SMTP write.');
         }

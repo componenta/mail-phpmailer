@@ -192,3 +192,50 @@ test('MIME refuses unsupported encapsulated types and overlong field names befor
         headers: new Headers(['X-' . str_repeat('a', 997) => 'data']));
     expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
 });
+
+
+test('unstructured headers preserve short ASCII and fold before the encoded-word line limit', function (): void {
+    $from = new Address('from@example.org');
+    $to = [new Address('to@example.org')];
+    $encoder = new MimeEncoder();
+    foreach (['', ' ', '  x  ', '=?UTF-8?B?eA==?=', str_repeat('a', 67), str_repeat('a', 68), str_repeat('a', 69), 'Ж', str_repeat('é', 40)] as $subject) {
+        $message = new Message($from, $subject, Body::plain('body'), $to);
+        $wire = $encoder->encode($message, $message->envelope());
+        [$headers] = explode("\r\n\r\n", $wire, 2);
+        preg_match('/(?:\A|\r\n)Subject:([^\r\n]*(?:\r\n [^\r\n]*)*)/', $headers, $match);
+        expect($match)->toHaveCount(2);
+        if ($subject === '') {
+            expect($match[1])->toBe('');
+        } elseif ($subject === str_repeat('a', 67)) {
+            // The complete ASCII field fits exactly on the 76-octet line.
+            expect($match[1])->toBe(' ' . $subject);
+        } else {
+            preg_match_all('/=\?UTF-8\?B\?([^?]+)\?=/', $match[1], $encoded);
+            expect(implode('', array_map('base64_decode', $encoded[1])))->toBe($subject);
+        }
+        foreach (explode("\r\n", 'Subject:' . $match[1]) as $line) {
+            expect(strlen($line))->toBeLessThanOrEqual(76);
+        }
+    }
+});
+
+test('structured header values are preserved at the SMTP line limit and refused when unrepresentable', function (): void {
+    $from = new Address('from@example.org');
+    $to = [new Address('to@example.org')];
+    $encoder = new MimeEncoder();
+    $prefix = '<https://example.org/';
+    $value = $prefix . str_repeat('a', 998 - strlen('list-help: ') - strlen($prefix) - 1) . '>';
+    $message = new Message($from, 'subject', Body::plain('body'), $to,
+        headers: new Headers(['List-Help' => $value]));
+    $wire = $encoder->encode($message, $message->envelope());
+    expect($wire)->toContain('list-help: ' . $value . "\r\n");
+    foreach ([
+        $value . 'x',
+        '<https://example.org/помощь>',
+        '=?UTF-8?B?eA==?=',
+    ] as $invalid) {
+        $message = new Message($from, 'subject', Body::plain('body'), $to,
+            headers: new Headers(['List-Help' => $invalid]));
+        expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
+    }
+});
