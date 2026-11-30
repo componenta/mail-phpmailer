@@ -119,13 +119,18 @@ class Server:
                     if not self.data_reply.startswith(b"354"):
                         continue
                     chunks = []
+                    completed = False
                     while True:
                         part = stream.readline()
-                        if not part or part == b".\r\n":
+                        if not part:
+                            break
+                        if part == b".\r\n":
+                            completed = True
                             break
                         chunks.append(part[1:] if part.startswith(b"..") else part)
                     self.wire = b"".join(chunks)
-                    if self.final is None:
+                    # A disconnected or interrupted body is not a submitted mail.
+                    if not completed or self.final is None:
                         break
                     conn.sendall(self.final)
                     if not self.final.endswith(b"\r\n"):

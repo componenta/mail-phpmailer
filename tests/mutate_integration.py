@@ -12,6 +12,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SMTP = "src/SmtpMailer.php"
+TRANSACTION = "src/Internal/SmtpTransaction.php"
 CHECKED = "src/Internal/CheckedSmtp.php"
 REPLY = "src/Internal/Reply.php"
 HEADER = "src/Internal/MimeMessage.php"
@@ -20,13 +21,13 @@ WRITER = "src/Internal/HeaderWriter.php"
 # name, source, exact original, replacement, integration regression test.
 MUTANTS = [
     ("ignore_explicit_envelope", SMTP, "$envelope ??= $message->envelope();", "$envelope = $message->envelope();", "test_explicit_envelope_with_empty_reverse_path"),
-    ("replace_null_reverse_path", SMTP, "$envelope->sender->email ?? ''", "$envelope->sender->email ?? $message->from->email", "test_explicit_envelope_with_empty_reverse_path"),
-    ("forget_rcpt_rejection", SMTP, "$statuses[$recipient->email] = $rejection;", "$statuses[$recipient->email] = RecipientStatus::Accepted;", "test_partial_recipients"),
-    ("overwrite_prior_rejection_on_shutdown", SMTP, "return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);", "return self::result($envelope, [], RecipientStatus::TemporaryFailure);", "test_forwarded_recipient_and_prior_rejection_on_session_shutdown", 0),
-    ("send_data_with_no_recipients", SMTP, "if ($pending === []) {", "if (false) {", "test_all_rejected_does_not_send_data"),
-    ("accept_rejected_mail_from", SMTP, "$rejection ?? RecipientStatus::TemporaryFailure", "RecipientStatus::Accepted", "test_mail_from_and_data_rejections"),
-    ("drop_transport_id", SMTP, "$transportId = $id;", "$transportId = null;", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
-    ("allow_malformed_transaction_id", SMTP, "is_string($id) && preg_match('/\\A[\\x21-\\x7e]{1,256}\\z/D', $id) === 1", "is_string($id)", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
+    ("replace_null_reverse_path", TRANSACTION, "$envelope->sender->email ?? ''", "$envelope->sender->email ?? $envelope->recipients[0]->email", "test_explicit_envelope_with_empty_reverse_path"),
+    ("forget_rcpt_rejection", TRANSACTION, "$statuses[$recipient->email] = $rejection;", "$statuses[$recipient->email] = RecipientStatus::Accepted;", "test_partial_recipients"),
+    ("overwrite_prior_rejection_on_shutdown", TRANSACTION, "return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);", "return self::result($envelope, [], RecipientStatus::TemporaryFailure);", "test_forwarded_recipient_and_prior_rejection_on_session_shutdown", 0),
+    ("send_data_with_no_recipients", TRANSACTION, "if ($pending === []) {", "if (false) {", "test_all_rejected_does_not_send_data"),
+    ("accept_rejected_mail_from", TRANSACTION, "$rejection ?? RecipientStatus::TemporaryFailure", "RecipientStatus::Accepted", "test_mail_from_and_data_rejections"),
+    ("drop_transport_id", TRANSACTION, "$transportId = $id;", "$transportId = null;", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
+    ("allow_malformed_transaction_id", TRANSACTION, "is_string($id) && preg_match('/\\A[\\x21-\\x7e]{1,256}\\z/D', $id) === 1", "is_string($id)", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
     ("mark_missing_final_reply_retryable", CHECKED, "(Reply::rejection($code) ?? RecipientStatus::Unknown)", "(Reply::rejection($code) ?? RecipientStatus::TemporaryFailure)", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),
     ("mark_missing_data_prompt_unknown", CHECKED, "Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;", "Reply::rejection($code) ?? RecipientStatus::Unknown;", "test_disconnect_or_truncated_reply_before_data_body_is_safe_to_retry"),
     ("accept_truncated_reply", CHECKED, "$valid = $ok && $code !== null && in_array($code, (array) $expect, true);", "$valid = $ok;", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),

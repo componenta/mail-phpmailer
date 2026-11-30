@@ -57,3 +57,5 @@ SMTP sessions close without QUIT when the command sequence can no longer be trus
 SMTP writes are fail-closed on incomplete or failed writes, with scoped warning handling and no command-data logging. The test suite exercises partial and throwing PHP stream implementations deterministically in addition to real socket/TLS fixtures. The independent MIME decoder checks the entire multipart tree and both filename parameters, including long RFC 2231 continuations.
 
 RFC 2231 filename continuations preserve whole UTF-8 characters as well as percent escapes, so each segment can be decoded by clients without assembling partial UTF-8 sequences first.
+
+The internal `SmtpTransaction` owns the command sequence and per-recipient outcome classification for an already negotiated connection. `SmtpMailer` owns connection setup and closure. Tests inject deterministic write faults at real socket boundaries, including RCPT, DATA body, and the DATA terminator; no public test-only hooks are required.
