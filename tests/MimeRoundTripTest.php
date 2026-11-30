@@ -140,6 +140,8 @@ test('attachment filename parameters round trip including short Unicode, quoted 
         new Attachment(str_repeat('"', 32), 'quoted boundary'),
         new Attachment(str_repeat('"', 33), 'quoted overflow'),
         new Attachment(str_repeat('"', 58) . '.x', 'many escaped quotes'),
+        new Attachment('"literal quotes"', 'literal outer quotes'),
+        new Attachment(' surrounded by spaces ', 'literal outer spaces'),
         new Attachment(str_repeat('é', 7) . ' %.txt', 'c'),
         new Attachment(str_repeat('é', 22) . '.bin', 'd'),
         new Attachment(str_repeat('界', 512) . '.bin', 'long filename'),

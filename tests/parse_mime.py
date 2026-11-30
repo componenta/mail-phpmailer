@@ -10,6 +10,14 @@ parts = []
 defects = []
 related = []
 
+def parameter(part, header_name, name):
+    # The legacy Message.get_filename/get_param convenience methods can
+    # strip whitespace or unquote already-decoded headerregistry parameters.
+    # Inspect the exact parsed MIME parameter instead.
+    header = part[header_name]
+    return None if header is None else header.params.get(name)
+
+
 def tree(part):
     return [part.get_content_type(), [tree(p) for p in part.iter_parts()]] if part.is_multipart() else part.get_content_type()
 
@@ -28,8 +36,8 @@ for part in message.walk():
         parts.append({
             "type": part.get_content_type(),
             "disposition": part.get_content_disposition(),
-            "filename": part.get_filename(),
-            "name": part.get_param("name"),
+            "filename": parameter(part, "Content-Disposition", "filename"),
+            "name": parameter(part, "Content-Type", "name"),
             "cid": part["Content-ID"],
             "content": base64.b64encode(payload).decode("ascii"),
         })

@@ -91,3 +91,5 @@ Password authentication supports PHPMailer's PLAIN, LOGIN and CRAM-MD5 mechanism
 Independent SMTP fault tests exercise cancellation at both the initial SASL challenge and the LOGIN password challenge. They also verify that a valid extended CRAM-MD5 challenge succeeds; targeted mutations disable these guarantees to ensure the tests detect the behavioral regressions.
 
 Quoted ASCII attachment parameters are checked against the actual escaped wire-line length; if the 76-octet folding budget would be exceeded, the encoder uses RFC 2231 continuations instead. This preserves literal quotation marks without relying on unusually long quoted parameter lines.
+
+The independent MIME oracle checks decoded headerregistry parameter values directly rather than Python's legacy filename convenience accessor, which can normalize literal outer quotes or spaces after parsing. Both Content-Type `name` and Content-Disposition `filename` are verified separately.
