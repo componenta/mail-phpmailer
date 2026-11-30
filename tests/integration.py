@@ -322,6 +322,44 @@ class Integration(unittest.TestCase):
                 self.assertEqual(server.run()["outcomes"], dict.fromkeys(
                     ["to@example.org", "cc@example.org", "hidden@example.org"], "permanent_failure"))
 
+    def test_buffered_unsolicited_replies_do_not_authorize_later_commands(self):
+        for options, commands in [
+            ({"greeting": b"220 test.example.org ESMTP\r\n250 unsolicited\r\n"}, []),
+            ({"ehlo_reply": b"250 test.example.org\r\n250 unsolicited\r\n"},
+             [b"EHLO test.example.org\r\n"]),
+            ({"replies": {"mail": b"250 sender ok\r\n250 unsolicited\r\n"}},
+             [b"EHLO test.example.org\r\n", b"MAIL FROM:<sender@example.org>\r\n"]),
+        ]:
+            with self.subTest(options=options):
+                server = Server(**options)
+                self.assertTrue(server.run().get("exception", "").endswith("TransportException"))
+                self.assertEqual(server.commands, commands)
+                self.assertEqual(server.wire, b"")
+
+        server = Server(replies={"to@example.org": b"550 denied\r\n250 unsolicited\r\n"})
+        self.assertEqual(server.run()["outcomes"], {
+            "to@example.org": "permanent_failure",
+            "cc@example.org": "temporary_failure",
+            "hidden@example.org": "temporary_failure",
+        })
+        self.assertNotIn(b"DATA\r\n", server.commands)
+        self.assertNotIn(b"QUIT\r\n", server.commands)
+        self.assertEqual(server.wire, b"")
+
+        server = Server(data_reply=b"354 go\r\n250 unsolicited acceptance\r\n")
+        self.assertEqual(set(server.run()["outcomes"].values()), {"temporary_failure"})
+        self.assertIn(b"DATA\r\n", server.commands)
+        self.assertNotIn(b"QUIT\r\n", server.commands)
+        self.assertEqual(server.wire, b"")
+
+    def test_async_shutdown_does_not_erase_authoritative_final_acceptance(self):
+        server = Server(final=b"250 2.0.0 Ok: queued as TEST123\r\n421 closing\r\n")
+        result = server.run()
+        self.assertEqual(set(result["outcomes"].values()), {"accepted"})
+        self.assertEqual(result["transportId"], "TEST123")
+        self.assertNotIn(b"QUIT\r\n", server.commands)
+        self.assertTrue(server.wire)
+
     def test_partial_recipients(self):
         s = Server(replies={"cc@example.org": b"450 later\r\n", "hidden@example.org": b"550 denied\r\n"})
         self.assertEqual(s.run()["outcomes"], {"to@example.org": "accepted", "cc@example.org": "temporary_failure", "hidden@example.org": "permanent_failure"})

@@ -22,6 +22,7 @@ WRITER = "src/Internal/HeaderWriter.php"
 
 # name, source, exact original, replacement, integration regression test.
 MUTANTS = [
+    ("ignore_buffered_command_boundary", CHECKED, "throw new Exception('Unexpected buffered SMTP response.');", "return;", "test_buffered_unsolicited_replies_do_not_authorize_later_commands"),
     ("ignore_explicit_envelope", SMTP, "$envelope ??= $message->envelope();", "$envelope = $message->envelope();", "test_explicit_envelope_with_empty_reverse_path"),
     ("replace_null_reverse_path", TRANSACTION, "$envelope->sender->email ?? ''", "$envelope->sender->email ?? $envelope->recipients[0]->email", "test_explicit_envelope_with_empty_reverse_path"),
     ("classify_legacy_rcpt_552_as_permanent", TRANSACTION, "$code === 552 ? RecipientStatus::TemporaryFailure : Reply::rejection($code)", "Reply::rejection($code)", "test_legacy_rcpt_552_is_retryable_but_other_552_replies_are_permanent"),

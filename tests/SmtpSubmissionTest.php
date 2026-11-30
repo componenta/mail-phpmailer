@@ -753,3 +753,65 @@ test('only EHLO, never multiline HELO greeting text, negotiates SMTP extensions'
         ['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted',
     ));
 });
+
+
+test('unsolicited buffered replies cannot authorize the next SMTP command', function (): void {
+    foreach ([
+        [
+            ['greeting' => "220 test.example.org ESMTP\r\n250 unsolicited\r\n"],
+            [],
+        ],
+        [
+            ['ehlo_reply' => "250 test.example.org\r\n250 unsolicited\r\n"],
+            ["EHLO test.example.org\r\n"],
+        ],
+    ] as [$options, $commands]) {
+        $submission = submitToFixture($options);
+        expect($submission['error'])->toBeInstanceOf(TransportException::class);
+        expect($submission['result'])->toBeNull();
+        expect($submission['commands'])->toBe($commands);
+        expect($submission['wire'])->toBe('');
+    }
+    $submission = submitToFixture(['replies' => ['mail' => "250 sender ok\r\n250 unsolicited\r\n"]]);
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['result'])->toBeNull();
+    expect($submission['commands'])->toBe(["EHLO test.example.org\r\n", "MAIL FROM:<from@example.org>\r\n"]);
+    expect($submission['wire'])->toBe('');
+});
+
+test('unexpected buffered replies preserve previous recipient rejection and prevent DATA handoff', function (): void {
+    $submission = submitToFixture(['replies' => [
+        'to@example.org' => "550 denied\r\n250 unsolicited\r\n",
+    ]]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'permanent_failure',
+        'cc@example.org' => 'temporary_failure',
+        'hidden@example.org' => 'temporary_failure',
+    ]);
+    expect($submission['commands'])->toBe([
+        "EHLO test.example.org\r\n", "MAIL FROM:<from@example.org>\r\n", "RCPT TO:<to@example.org>\r\n",
+    ]);
+    expect($submission['wire'])->toBe('');
+
+    $submission = submitToFixture([
+        'replies' => ['cc@example.org' => "550 denied\r\n"],
+        'data_reply' => "354 go\r\n250 unsolicited acceptance\r\n",
+    ]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'temporary_failure',
+        'cc@example.org' => 'permanent_failure',
+        'hidden@example.org' => 'temporary_failure',
+    ]);
+    expect($submission['commands'])->toContain("DATA\r\n")->not->toContain("QUIT\r\n");
+    expect($submission['wire'])->toBe('');
+});
+
+test('asynchronous shutdown following authoritative DATA acceptance does not erase the result', function (): void {
+    $submission = submitToFixture(['final' => "250 2.0.0 Ok: queued as TEST123\r\n421 closing\r\n"]);
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(
+        ['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted',
+    ));
+    expect($submission['result']->transportId)->toBe('TEST123');
+    expect($submission['commands'])->not->toContain("QUIT\r\n");
+    expect($submission['wire'])->not->toBe('');
+});

@@ -54,6 +54,10 @@ class CheckedSmtp extends SMTP
     protected function sendCommand($command, $commandstring, $expect)
     {
         $this->last_reply = '';
+        // This client does not pipeline commands. A second response already
+        // in PHP's read buffer cannot be a response to the next command.
+        // Check before marking DATA END ambiguous: no terminator was written.
+        $this->assertCommandBoundary();
         if ($command === 'DATA') {
             $this->dataStatus = RecipientStatus::TemporaryFailure;
         } elseif ($command === 'DATA END') {
@@ -73,6 +77,7 @@ class CheckedSmtp extends SMTP
         if ($ok && $code === 334 && !AuthChallenge::isValid($this->last_reply)) {
             // RFC 4954: cancel a complete but invalid SASL challenge.
             // Never provide credentials or a digest calculated from it.
+            $this->assertCommandBoundary();
             parent::sendCommand('AUTH cancel', '*', 501);
             return false;
         }
@@ -82,6 +87,10 @@ class CheckedSmtp extends SMTP
             $this->dataStatus = $valid
                 ? RecipientStatus::Accepted
                 : (Reply::rejection($code) ?? RecipientStatus::Unknown);
+        } elseif ($command === 'DATA' && $valid) {
+            // Do not start the body if an unsolicited reply is already
+            // buffered behind the 354 prompt. No handoff has occurred.
+            $this->assertCommandBoundary();
         } elseif ($command === 'DATA' && !$valid) {
             $this->dataStatus = Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;
             // PHPMailer sets its state to DATA before reading the prompt.
@@ -92,6 +101,14 @@ class CheckedSmtp extends SMTP
             }
         }
         return $valid;
+    }
+
+    /** Detect already-buffered unsolicited data, not a general network probe. */
+    private function assertCommandBoundary(): void
+    {
+        if (is_resource($this->smtp_conn) && stream_get_meta_data($this->smtp_conn)['unread_bytes'] !== 0) {
+            throw new Exception('Unexpected buffered SMTP response.');
+        }
     }
 
     /** A new SMTP session is used for each message. */
