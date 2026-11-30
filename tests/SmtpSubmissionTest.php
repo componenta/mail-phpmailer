@@ -516,3 +516,11 @@ test('STARTTLS rejects plaintext read-ahead instead of carrying it into the encr
     expect($submission['commands'])->toBe(["EHLO test.example.org\r\n", "STARTTLS\r\n"]);
     expect($submission['wire'])->toBe('');
 });
+
+
+test('a failure while submitting an accepted message cannot turn cleanup into a retry', function (): void {
+    $submission = submissionWithWriteFault("QUIT\r\n");
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted'));
+    expect($submission['result']->transportId)->toBe('TEST123');
+    expect($submission['wire'])->not->toBe('');
+});

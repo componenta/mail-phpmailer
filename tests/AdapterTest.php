@@ -294,3 +294,16 @@ test('generated message identity is independent of HTTP host and internal machin
         }
     }
 });
+
+
+test('header folding uses the recommended line budget without splitting mailbox syntax', function (): void {
+    $mailbox = str_repeat('a', 60) . '@example.org';
+    // A complete address line at exactly 76 octets fits with the field name.
+    $line = \Componenta\Mail\PHPMailer\Internal\HeaderWriter::addresses('To', [[$mailbox, '']]);
+    expect(strlen(rtrim($line, "\r\n")))->toBe(76);
+    expect($line)->toBe('To: ' . $mailbox . "\r\n");
+    // One more octet requires folding at the whitespace before the mailbox.
+    $mailbox = str_repeat('a', 61) . '@example.org';
+    expect(\Componenta\Mail\PHPMailer\Internal\HeaderWriter::addresses('To', [[$mailbox, '']]))
+        ->toBe("To:\r\n " . $mailbox . "\r\n");
+});

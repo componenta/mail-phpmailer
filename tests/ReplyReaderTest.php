@@ -136,3 +136,138 @@ test('reply timeout bounds the entire response even when bytes arrive before the
     // A shorter per-read inactivity timeout must also be respected.
     expect(readDelayedReply([[1.6, "250 late\r\n"]], 1, 3))->toBe('');
 });
+
+
+/** A genuine PHP stream boundary that can refuse timeout configuration. */
+class SmtpReplyFixtureStream
+{
+    public $context;
+    private string $bytes = "250 ok\r\n";
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool
+    {
+        return true;
+    }
+
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): bool
+    {
+        return $option === STREAM_OPTION_READ_TIMEOUT;
+    }
+
+    public function stream_read(int $count): string
+    {
+        $chunk = substr($this->bytes, 0, $count);
+        $this->bytes = substr($this->bytes, strlen($chunk));
+        return $chunk;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->bytes === '';
+    }
+}
+
+final class SmtpRefusesTimeoutStream extends SmtpReplyFixtureStream
+{
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): bool
+    {
+        return false;
+    }
+}
+
+final class SmtpThrowsOnReadStream extends SmtpReplyFixtureStream
+{
+    public function stream_read(int $count): string
+    {
+        throw new RuntimeException('fixture read failed');
+    }
+}
+
+final class SmtpThrowsOnTimeoutRestoreStream extends SmtpReplyFixtureStream
+{
+    private int $calls = 0;
+
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): bool
+    {
+        ++$this->calls;
+        if ($this->calls > strlen("250 ok\r\n")) {
+            throw new RuntimeException('fixture timeout restore failed');
+        }
+        return parent::stream_set_option($option, $arg1, $arg2);
+    }
+}
+
+test('SMTP reply reader refuses stream configuration and read failures without leaking application error handlers', function (): void {
+    $handler = static fn (): bool => true;
+    set_error_handler($handler, E_WARNING);
+    try {
+        foreach ([
+            'smtprefusetimeout' => [SmtpRefusesTimeoutStream::class, ''],
+            'smtpthrowsread' => [SmtpThrowsOnReadStream::class, ''],
+            'smtpthrowsrestore' => [SmtpThrowsOnTimeoutRestoreStream::class, "250 ok\r\n"],
+            'smtpvalidreply' => [SmtpReplyFixtureStream::class, "250 ok\r\n"],
+        ] as $scheme => [$class, $expected]) {
+            if (!stream_wrapper_register($scheme, $class)) {
+                throw new RuntimeException('Cannot register reply fixture.');
+            }
+            try {
+                $stream = fopen($scheme . '://fixture', 'rb');
+                if ($stream === false) {
+                    throw new RuntimeException('Cannot open reply fixture.');
+                }
+                try {
+                    expect(ReplyReader::read($stream, 1, 1))->toBe($expected);
+                    $current = set_error_handler(static fn (): bool => true, E_WARNING);
+                    restore_error_handler();
+                    expect($current)->toBe($handler);
+                    expect(is_resource($stream))->toBeTrue();
+                } finally {
+                    fclose($stream);
+                }
+            } finally {
+                stream_wrapper_unregister($scheme);
+            }
+        }
+    } finally {
+        restore_error_handler();
+    }
+});
+
+test('an expired response budget never consumes pending socket bytes', function (): void {
+    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    if ($pair === false) {
+        throw new RuntimeException('Cannot create reply fixture socket.');
+    }
+    [$reader, $writer] = $pair;
+    try {
+        fwrite($writer, "250 pending\r\n");
+        expect(ReplyReader::read($reader, 1, 0))->toBe('');
+        expect(ReplyReader::read($reader, 1, 1))->toBe("250 pending\r\n");
+    } finally {
+        fclose($reader);
+        fclose($writer);
+    }
+});
+
+test('reader restores the normal socket timeout after a successful response', function (): void {
+    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    if ($pair === false) {
+        throw new RuntimeException('Cannot create reply fixture socket.');
+    }
+    [$reader, $writer] = $pair;
+    try {
+        fwrite($writer, "250 ready\r\n");
+        expect(ReplyReader::read($reader, 3, 1))->toBe("250 ready\r\n");
+        // The remaining reply budget is below one second. A later read
+        // belongs to the caller and should instead have the normal timeout.
+        $start = hrtime(true);
+        expect(fgetc($reader))->toBeFalse();
+        $elapsed = (hrtime(true) - $start) / 1_000_000_000;
+        expect($elapsed)->toBeGreaterThan(2.0);
+        expect($elapsed)->toBeLessThan(6.0);
+        expect(stream_get_meta_data($reader)['timed_out'])->toBeTrue();
+    } finally {
+        fclose($reader);
+        fclose($writer);
+    }
+});

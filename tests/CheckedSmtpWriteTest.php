@@ -96,3 +96,29 @@ test('SMTP writer accepts complete writes and refuses partial or throwing writes
         restore_error_handler();
     }
 });
+
+
+/** Access the actual inherited I/O boundary, without replacing its logic. */
+final class SmtpReadBoundary extends CheckedSmtp
+{
+    public function readReply(): string
+    {
+        return $this->get_lines();
+    }
+
+    public function openSocket(string $host): mixed
+    {
+        return $this->getSMTPConnection($host, 25, 1, []);
+    }
+}
+
+test('a disconnected checked SMTP session cannot read or start TLS', function (): void {
+    $smtp = new SmtpReadBoundary();
+    expect($smtp->readReply())->toBe('');
+    expect($smtp->startTLS())->toBeFalse();
+    expect($smtp->replyCode())->toBeNull();
+    // PHP raises ValueError for a NUL-containing socket address; the
+    // adapter must normalize the failure without exposing the raw address.
+    expect($smtp->openSocket("invalid-protocol://fixture\0"))->toBeFalse();
+    expect($smtp->getError()['error'])->toBe('SMTP connection failed.');
+});
