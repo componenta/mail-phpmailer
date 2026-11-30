@@ -12,8 +12,7 @@ test('wire validator enforces octet limits, CRLF and Bcc confinement', function 
         "Subject: x\r\n\r\nBcc: this is body text\r\n",
         "Subject: x\r\n\r\n" . str_repeat('é', 499) . "\r\n",
     ] as $wire) {
-        WireValidator::assertValid($wire);
-        expect($wire)->not->toBeEmpty();
+        expect(fn() => WireValidator::assertValid($wire))->not->toThrow(Throwable::class);
     }
 
     foreach ([

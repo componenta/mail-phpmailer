@@ -100,11 +100,19 @@ final class CheckedSmtp extends SMTP
         if (!$this->sendCommand('STARTTLS', 'STARTTLS', 220) || !is_resource($this->smtp_conn)) {
             return false;
         }
-        return @stream_socket_enable_crypto(
-            $this->smtp_conn,
-            true,
-            STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
-        ) === true;
+        // A failed certificate check is an expected transport failure. Do not
+        // expose OpenSSL diagnostics or let an application's warning handler
+        // turn this handshake into a different failure.
+        set_error_handler(static fn(): bool => true, E_WARNING);
+        try {
+            return stream_socket_enable_crypto(
+                $this->smtp_conn,
+                true,
+                STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
+            ) === true;
+        } finally {
+            restore_error_handler();
+        }
     }
 
     public function replyCode(): ?int

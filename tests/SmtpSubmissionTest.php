@@ -174,9 +174,23 @@ test('real SMTP TLS verifies peer and hostname before authentication', function 
     $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true, host: 'localhost');
     expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted'));
     expect($submission['commands'])->toContain("STARTTLS\r\n", "AUTH PLAIN\r\n");
-    $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true, trust: false, host: 'localhost');
-    expect($submission['error'])->toBeInstanceOf(TransportException::class);
-    expect($submission['commands'])->not->toContain("AUTH PLAIN\r\n");
+    $warnings = [];
+    $handler = static function (int $severity, string $message) use (&$warnings): bool {
+        $warnings[] = $message;
+        return true;
+    };
+    set_error_handler($handler, E_WARNING);
+    try {
+        $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true, trust: false, host: 'localhost');
+        expect($submission['error'])->toBeInstanceOf(TransportException::class);
+        expect($submission['commands'])->not->toContain("AUTH PLAIN\r\n");
+        expect($warnings)->toBe([]);
+        $current = set_error_handler(static fn(): bool => true, E_WARNING);
+        restore_error_handler();
+        expect($current)->toBe($handler);
+    } finally {
+        restore_error_handler();
+    }
     $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true);
     expect($submission['error'])->toBeInstanceOf(TransportException::class);
     expect($submission['commands'])->not->toContain("AUTH PLAIN\r\n");

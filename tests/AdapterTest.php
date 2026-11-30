@@ -119,3 +119,48 @@ test('MIME preparation does not change PHPMailer static validator or line ending
         $outside::changeLineEnding($lineEnding);
     }
 });
+
+
+test('configuration preserves explicit boundary values and safe defaults', function (): void {
+    $default = new SmtpConfig('smtp.example.org');
+    expect($default->port)->toBe(587)->and($default->timeout)->toBe(30)
+        ->and($default->helo)->toBe('localhost')->and($default->credentials)->toBeNull()
+        ->and($default->caFile)->toBeNull();
+    $host = implode('.', [str_repeat('a', 63), str_repeat('b', 63), str_repeat('c', 63), str_repeat('d', 61)]);
+    expect(strlen($host))->toBe(253);
+    expect((new SmtpConfig($host, port: 65535, timeout: 3600))->host)->toBe($host);
+    $config = new SmtpConfig('localhost', Encryption::None, port: 1, timeout: 1);
+    expect($config->port)->toBe(1)->and($config->timeout)->toBe(1);
+    expect(fn() => new SmtpConfig($host . 'd'))->toThrow(InvalidMessageException::class);
+    expect(fn() => new SmtpConfig('localhost', port: 65536))->toThrow(InvalidMessageException::class);
+    expect(fn() => new SmtpConfig('localhost', timeout: 3601))->toThrow(InvalidMessageException::class);
+    $file = tempnam(sys_get_temp_dir(), 'mail-ca-');
+    if ($file === false) {
+        throw new RuntimeException('Cannot create CA fixture.');
+    }
+    try {
+        $credentials = new SmtpCredentials('user', 'secret');
+        $config = new SmtpConfig('localhost', Encryption::ImplicitTls, 465, $credentials, 1, 'test.example.org', $file);
+        expect($config->caFile)->toBe($file)->and($config->credentials)->toBe($credentials);
+        expect(fn() => new SmtpConfig('localhost', Encryption::None, caFile: $file))->toThrow(InvalidMessageException::class);
+        foreach (['', "bad\0path", 'php://memory', dirname($file), $file . '.missing'] as $invalid) {
+            expect(fn() => new SmtpConfig('localhost', caFile: $invalid))->toThrow(InvalidMessageException::class);
+        }
+    } finally {
+        unlink($file);
+    }
+    expect(fn() => new SmtpCredentials('user', ''))->toThrow(InvalidMessageException::class);
+    expect(fn() => new SmtpCredentials("user\0", 'password'))->toThrow(InvalidMessageException::class);
+});
+
+test('SMTP reply families include exact first and last codes', function (): void {
+    foreach ([399, 600, null] as $code) {
+        expect(Reply::rejection($code))->toBeNull();
+    }
+    foreach ([400, 401, 499] as $code) {
+        expect(Reply::rejection($code))->toBe(RecipientStatus::TemporaryFailure);
+    }
+    foreach ([500, 501, 599] as $code) {
+        expect(Reply::rejection($code))->toBe(RecipientStatus::PermanentFailure);
+    }
+});
