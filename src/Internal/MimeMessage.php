@@ -156,17 +156,18 @@ final class MimeMessage extends PHPMailer
             return ";\r\n " . $name . '="' . addcslashes($value, "\\\"") . '"';
         }
 
-        // Split between encoded octets, never inside a %HH escape. All segments
-        // are encoded; the charset/language prefix appears only in segment zero.
+        // Split only between complete UTF-8 characters. Splitting inside a
+        // multi-byte sequence makes individual RFC 2231 continuations fail
+        // decoding in mail clients that decode each continuation separately.
         $segments = [];
         $segment = '';
-        for ($i = 0, $length = strlen($value); $i < $length; ++$i) {
-            $octet = rawurlencode($value[$i]);
-            if (strlen($segment) + strlen($octet) > 42) {
+        foreach (mb_str_split($value, 1, 'UTF-8') as $character) {
+            $encoded = rawurlencode($character);
+            if (strlen($segment) + strlen($encoded) > 42) {
                 $segments[] = $segment;
                 $segment = '';
             }
-            $segment .= $octet;
+            $segment .= $encoded;
         }
         $segments[] = $segment;
         if (count($segments) === 1) {

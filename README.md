@@ -55,3 +55,5 @@ Pest network and MIME round-trip tests require Python 3, loopback sockets and th
 SMTP sessions close without QUIT when the command sequence can no longer be trusted; complete ordinary rejections and final acceptance allow a graceful QUIT. Replies containing prohibited control bytes are not treated as reliable submission evidence. The MIME renderer does not construct PHPMailer's transport recipient index.
 
 SMTP writes are fail-closed on incomplete or failed writes, with scoped warning handling and no command-data logging. The test suite exercises partial and throwing PHP stream implementations deterministically in addition to real socket/TLS fixtures. The independent MIME decoder checks the entire multipart tree and both filename parameters, including long RFC 2231 continuations.
+
+RFC 2231 filename continuations preserve whole UTF-8 characters as well as percent escapes, so each segment can be decoded by clients without assembling partial UTF-8 sequences first.
