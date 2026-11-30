@@ -129,6 +129,8 @@ test('empty headers, blind-only recipients, and structured versus unstructured h
 test('attachment filename parameters round trip including short Unicode, quoted ASCII and continuations', function (): void {
     $files = [
         new Attachment('é.txt', ''),
+        new Attachment('=?UTF-8?B?eA==?=.txt', 'literal encoded word'),
+        new Attachment('a=?.txt', 'literal prefix'),
         new Attachment(str_repeat('x', 60), 'a'),
         new Attachment(str_repeat('x', 61), 'b'),
         new Attachment('a "quoted".bin', "\0\xff"),

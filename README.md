@@ -59,3 +59,5 @@ SMTP writes are fail-closed on incomplete or failed writes, with scoped warning 
 RFC 2231 filename continuations preserve whole UTF-8 characters as well as percent escapes, so each segment can be decoded by clients without assembling partial UTF-8 sequences first.
 
 The internal `SmtpTransaction` owns the command sequence and per-recipient outcome classification for an already negotiated connection. `SmtpMailer` owns connection setup and closure. Tests inject deterministic exceptions at the internal SMTP writer boundary while all other commands and all replies use a real socket, including faults at RCPT, DATA body, and the DATA terminator. No public test-only hooks are required.
+
+ASCII filenames containing encoded-word introducers (`=?`) use RFC 2231 parameters instead of quoted ASCII parameters, preventing legacy MIME decoders from interpreting literal filename text as RFC 2047 syntax.

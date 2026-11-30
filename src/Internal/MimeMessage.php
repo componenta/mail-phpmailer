@@ -152,7 +152,9 @@ final class MimeMessage extends PHPMailer
 
     private static function parameter(string $name, string $value): string
     {
-        if (strlen($value) <= 60 && preg_match('/\A[\x20-\x7e]+\z/D', $value) === 1) {
+        if (strlen($value) <= 60 && preg_match('/\A[\x20-\x7e]+\z/D', $value) === 1
+            && !str_contains($value, '=?')
+        ) {
             return ";\r\n " . $name . '="' . addcslashes($value, "\\\"") . '"';
         }
 
