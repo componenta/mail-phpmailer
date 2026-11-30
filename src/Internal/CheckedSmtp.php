@@ -71,6 +71,12 @@ class CheckedSmtp extends SMTP
                 : (Reply::rejection($code) ?? RecipientStatus::Unknown);
         } elseif ($command === 'DATA' && !$valid) {
             $this->dataStatus = Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;
+            // PHPMailer sets its state to DATA before reading the prompt.
+            // A complete negative reply proves that no message body is
+            // expected. Restore the command-mode state so QUIT is possible.
+            if (Reply::rejection($code) !== null) {
+                $this->state = '';
+            }
         }
         return $valid;
     }

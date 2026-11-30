@@ -61,3 +61,5 @@ RFC 2231 filename continuations preserve whole UTF-8 characters as well as perce
 The internal `SmtpTransaction` owns the command sequence and per-recipient outcome classification for an already negotiated connection. `SmtpMailer` owns connection setup and closure. Tests inject deterministic exceptions at the internal SMTP writer boundary while all other commands and all replies use a real socket, including faults at RCPT, DATA body, and the DATA terminator. No public test-only hooks are required.
 
 ASCII filenames containing encoded-word introducers (`=?`) use RFC 2231 parameters instead of quoted ASCII parameters, preventing legacy MIME decoders from interpreting literal filename text as RFC 2047 syntax.
+
+After a complete rejection of the initial DATA command, the adapter restores PHPMailer's command-mode state so an orderly QUIT is possible. Ambiguous replies and 421 shutdowns still cause immediate closure without additional commands.
