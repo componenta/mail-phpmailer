@@ -319,7 +319,7 @@ final class SmtpFaultWriteFilter extends php_user_filter
             if (str_starts_with($bucket->data, $this->params)) {
                 throw new RuntimeException('simulated transport write failure');
             }
-            $consumed += $bucket->datalen;
+            $consumed += $bucket->dataLength;
             stream_bucket_append($out, $bucket);
         }
         return PSFS_PASS_ON;
