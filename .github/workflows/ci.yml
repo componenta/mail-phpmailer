@@ -16,4 +16,8 @@ jobs:
       - run: composer validate --strict
       - run: composer install --no-interaction --prefer-dist
       - run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
-      - run: composer check
+      - run: composer test
+      - run: composer analyse
+        if: success() || failure()
+      - run: composer integration
+        if: success() || failure()

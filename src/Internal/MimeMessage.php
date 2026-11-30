@@ -41,6 +41,19 @@ final class MimeMessage extends PHPMailer
         return false;
     }
 
+    public function createBody(): string
+    {
+        // SMTPUTF8 concerns header addresses. Keep MIME parts base64 even when
+        // PHPMailer would otherwise force 8bit body encoding in SMTPUTF8 mode.
+        $utf8 = $this->UseSMTPUTF8;
+        $this->UseSMTPUTF8 = false;
+        try {
+            return parent::createBody();
+        } finally {
+            $this->UseSMTPUTF8 = $utf8;
+        }
+    }
+
     public function createHeader(): string
     {
         // PHPMailer's Sender property is the SMTP reverse path, not the RFC 5322 Sender header.
