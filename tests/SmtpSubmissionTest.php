@@ -472,3 +472,36 @@ test('oversized SMTP replies cannot be mistaken for acceptance or continued comm
     expect($submission['commands'])->not->toContain("MAIL FROM:<from@example.org>\r\n");
     expect($submission['commands'])->not->toContain("HELO test.example.org\r\n");
 });
+
+
+test('connection refusal is sanitized and preserves the application error handler', function (): void {
+    // Reserve a loopback port without listening, so refusal does not rely on
+    // guessing a free port or connecting to an external endpoint.
+    $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error, STREAM_SERVER_BIND);
+    if ($server === false) {
+        throw new RuntimeException('Cannot reserve a refusal fixture port.');
+    }
+    $address = stream_socket_get_name($server, false);
+    if ($address === false) {
+        fclose($server);
+        throw new RuntimeException('Cannot determine fixture port.');
+    }
+    $port = (int) substr($address, strrpos($address, ':') + 1);
+    $handler = static fn(): bool => true;
+    set_error_handler($handler, E_WARNING);
+    try {
+        $smtp = new CheckedSmtp();
+        expect($smtp->connect('127.0.0.1', $port, 1))->toBeFalse();
+        expect($smtp->connected())->toBeFalse();
+        expect($smtp->getError()['error'])->toBe('SMTP connection failed.');
+        $current = set_error_handler(static fn(): bool => true, E_WARNING);
+        restore_error_handler();
+        expect($current)->toBe($handler);
+        $message = new Message(new Address('from@example.org'), 'subject', Body::plain('body'), [new Address('to@example.org')]);
+        expect(fn () => (new SmtpMailer(new SmtpConfig('127.0.0.1', Encryption::None, port: $port, timeout: 1)))->send($message))
+            ->toThrow(TransportException::class);
+    } finally {
+        restore_error_handler();
+        fclose($server);
+    }
+});

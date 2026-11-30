@@ -69,3 +69,70 @@ test('SMTP reply reader consumes exactly one response and leaves following bytes
         fclose($writer);
     }
 });
+
+
+/**
+ * Supply actual bytes from a separate process, leaving the socket open between
+ * writes. No mock clock or microsecond-exact timing assertion is involved.
+ *
+ * @param list<array{float, string}> $writes
+ */
+function readDelayedReply(array $writes, int $timeout, int $limit): string
+{
+    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    if ($pair === false) {
+        throw new RuntimeException('Cannot create delayed reply socket fixture.');
+    }
+    [$reader, $writer] = $pair;
+    $script = <<<'PHP'
+$socket = fopen('php://fd/3', 'wb');
+$writes = json_decode($argv[1], true, flags: JSON_THROW_ON_ERROR);
+fwrite(STDOUT, "ready\n");
+foreach ($writes as [$delay, $bytes]) {
+    usleep((int) ($delay * 1000000));
+    if (@fwrite($socket, $bytes) === false) {
+        break;
+    }
+}
+fclose($socket);
+PHP;
+    $process = proc_open([PHP_BINARY, '-r', $script, json_encode($writes, JSON_THROW_ON_ERROR)],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'], 3 => $writer], $pipes);
+    fclose($writer);
+    if (!is_resource($process)) {
+        fclose($reader);
+        throw new RuntimeException('Cannot start delayed reply fixture.');
+    }
+    fclose($pipes[0]);
+    try {
+        stream_set_timeout($pipes[1], 5);
+        if (fgets($pipes[1]) !== "ready\n") {
+            throw new RuntimeException('Delayed reply fixture did not start.');
+        }
+        return ReplyReader::read($reader, $timeout, $limit);
+    } finally {
+        fclose($reader);
+        proc_terminate($process);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+    }
+}
+
+test('reply timeout bounds the entire response even when bytes arrive before the inactivity timeout', function (): void {
+    // A complete response arrives inside the budget.
+    expect(readDelayedReply([[0.0, "250-first\r\n"], [0.05, "250 last\r\n"]], 1, 1))
+        ->toBe("250-first\r\n250 last\r\n");
+
+    // Each fragment arrives within the socket inactivity timeout, but the
+    // complete single line takes 1.6 seconds, longer than the reply budget.
+    expect(readDelayedReply([[0.0, '250 '], [0.8, 'still '], [0.8, "waiting\r\n"]], 3, 1))
+        ->toBe('');
+
+    // The same deadline applies across multiple complete lines.
+    expect(readDelayedReply([[0.0, "250-first\r\n"], [0.8, "250-second\r\n"], [0.8, "250 last\r\n"]], 3, 1))
+        ->toBe('');
+
+    // A shorter per-read inactivity timeout must also be respected.
+    expect(readDelayedReply([[1.6, "250 late\r\n"]], 1, 3))->toBe('');
+});

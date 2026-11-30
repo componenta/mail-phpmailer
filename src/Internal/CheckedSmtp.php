@@ -157,22 +157,17 @@ class CheckedSmtp extends SMTP
                 STREAM_CLIENT_CONNECT,
                 stream_context_create($options),
             );
-            if ($connection === false) {
-                $this->setError('SMTP connection failed.');
-                return false;
-            }
-            if (!stream_set_timeout($connection, $timeout)) {
-                fclose($connection);
-                $this->setError('SMTP connection timeout configuration failed.');
-                return false;
-            }
-            return $connection;
         } catch (\Throwable) {
-            $this->setError('SMTP connection failed.');
-            return false;
+            $connection = false;
         } finally {
             restore_error_handler();
         }
+        if ($connection === false) {
+            $this->setError('SMTP connection failed.');
+        }
+        // The initial greeting is read through ReplyReader, which sets the
+        // per-read timeout and restores the normal I/O timeout for writes.
+        return $connection;
     }
 
     protected function get_lines(): string
