@@ -63,3 +63,5 @@ The internal `SmtpTransaction` owns the command sequence and per-recipient outco
 ASCII filenames containing encoded-word introducers (`=?`) use RFC 2231 parameters instead of quoted ASCII parameters, preventing legacy MIME decoders from interpreting literal filename text as RFC 2047 syntax.
 
 After a complete rejection of the initial DATA command, the adapter restores PHPMailer's command-mode state so an orderly QUIT is possible. Ambiguous replies and 421 shutdowns still cause immediate closure without additional commands.
+
+The mutation workflow enforces a minimum Pest score of 90% across all source classes, including uncovered mutations. The regular CI also checks production platform requirements and runs Composer's locked production dependency audit. The SMTP timeout limits connection and individual protocol operations; it is not an overall submission deadline.

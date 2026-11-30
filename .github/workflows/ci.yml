@@ -15,6 +15,8 @@ jobs:
           tools: composer:v2
       - run: composer validate --strict
       - run: composer install --no-interaction --prefer-dist
+      - run: composer check-platform-reqs --no-dev
+      - run: composer audit --locked --no-dev
       - run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: composer test
       - run: composer analyse

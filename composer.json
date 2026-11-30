@@ -39,7 +39,7 @@
             "@analyse",
             "@integration"
         ],
-        "mutate": "@php vendor/bin/pest --mutate --everything --parallel --no-cache",
+        "mutate": "@php vendor/bin/pest --mutate --everything --parallel --no-cache --min=90",
         "bench": "@php benchmarks/run.php",
         "mutate:integration": "python3 tests/mutate_integration.py"
     },
