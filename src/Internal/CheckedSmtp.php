@@ -134,6 +134,55 @@ class CheckedSmtp extends SMTP
         }
     }
 
+    /**
+     * Keep PHPMailer's SMTP negotiation, but own the socket-opening boundary.
+     * Its default opener may extend PHP's global max_execution_time or fall
+     * back to fsockopen without the supplied TLS context.
+     *
+     * @param string $host
+     * @param int|null $port
+     * @param int $timeout
+     * @param array<string, array<string, mixed>> $options
+     * @return resource|false
+     */
+    protected function getSMTPConnection($host, $port = null, $timeout = 30, $options = [])
+    {
+        set_error_handler(static fn(): bool => true, E_WARNING);
+        try {
+            $connection = stream_socket_client(
+                $host . ':' . ($port ?? self::DEFAULT_PORT),
+                $errno,
+                $error,
+                $timeout,
+                STREAM_CLIENT_CONNECT,
+                stream_context_create($options),
+            );
+            if ($connection === false) {
+                $this->setError('SMTP connection failed.');
+                return false;
+            }
+            if (!stream_set_timeout($connection, $timeout)) {
+                fclose($connection);
+                $this->setError('SMTP connection timeout configuration failed.');
+                return false;
+            }
+            return $connection;
+        } catch (\Throwable) {
+            $this->setError('SMTP connection failed.');
+            return false;
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    protected function get_lines(): string
+    {
+        if (!is_resource($this->smtp_conn)) {
+            return '';
+        }
+        return ReplyReader::read($this->smtp_conn, $this->Timeout, $this->Timelimit);
+    }
+
     public function replyCode(): ?int
     {
         return Reply::code($this->getLastReply());

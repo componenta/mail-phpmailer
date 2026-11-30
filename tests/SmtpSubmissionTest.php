@@ -443,3 +443,32 @@ test('SMTPUTF8 capability failure stops before MAIL FROM even with a valid TLS s
         expect(str_starts_with($command, 'RCPT TO:'))->toBeFalse();
     }
 });
+
+
+test('SMTP connection does not change the application PHP execution limit', function (): void {
+    $original = ini_get('max_execution_time');
+    if ($original === false || ini_set('max_execution_time', '1') === false) {
+        throw new RuntimeException('Cannot configure execution limit fixture.');
+    }
+    try {
+        $submission = submitToFixture(submit: static function (int $port, Message $message, Envelope $envelope): SendResult {
+            return (new SmtpMailer(new SmtpConfig(
+                '127.0.0.1', Encryption::None, port: $port, timeout: 3, helo: 'test.example.org',
+            )))->send($message, $envelope);
+        });
+        expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted'));
+        expect(ini_get('max_execution_time'))->toBe('1');
+    } finally {
+        ini_set('max_execution_time', $original);
+    }
+});
+
+test('oversized SMTP replies cannot be mistaken for acceptance or continued command mode', function (): void {
+    $submission = submitToFixture(['final' => '250 ' . str_repeat('x', 507) . "\r\n"]);
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'unknown'));
+    expect($submission['commands'])->not->toContain("QUIT\r\n");
+    $submission = submitToFixture(['ehlo_reply' => str_repeat("250-feature\r\n", 128) . "250 last\r\n"]);
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['commands'])->not->toContain("MAIL FROM:<from@example.org>\r\n");
+    expect($submission['commands'])->not->toContain("HELO test.example.org\r\n");
+});
