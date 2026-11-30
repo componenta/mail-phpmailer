@@ -15,7 +15,11 @@ jobs:
           coverage: xdebug
           tools: composer:v2
       - run: composer install --no-interaction --prefer-dist
-      - run: composer mutate
+      - run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - run: |
+          set -o pipefail
+          composer mutate | tee "$RUNNER_TEMP/mutation.log"
+          python3 tools/check_mutation_score.py "$RUNNER_TEMP/mutation.log"
         env:
           XDEBUG_MODE: coverage
   benchmark:
