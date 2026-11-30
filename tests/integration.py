@@ -287,6 +287,16 @@ class Integration(unittest.TestCase):
         self.assertEqual(msg["From"].addresses[0].addr_spec, "é@example.org")
         self.assertEqual(msg["From"].addresses[0].display_name, "Å, B")
 
+    def test_excluded_international_blind_recipient_does_not_force_smtputf8(self):
+        s = Server(utf8=False)
+        self.assertEqual(s.run(override=True, utf8_bcc=True)["outcomes"], {"override@example.org": "accepted"})
+        self.assertIn(b"MAIL FROM:<>\r\n", s.commands)
+        self.assertNotIn("é-hidden@example.org".encode("utf-8"), s.wire)
+        self.assertFalse(any(b"SMTPUTF8" in c for c in s.commands))
+        s = Server(utf8=False)
+        self.assertTrue(s.run(utf8_bcc=True)["exception"].endswith("UnsupportedFeatureException"))
+        self.assertFalse(any(c.startswith(b"MAIL FROM") for c in s.commands))
+
     def test_starttls_never_downgrades(self):
         s = Server()
         result = s.run(encryption="starttls")

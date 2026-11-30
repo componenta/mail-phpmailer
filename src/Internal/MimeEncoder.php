@@ -19,7 +19,7 @@ final class MimeEncoder
         $mailer->Encoding = PHPMailer::ENCODING_BASE64;
         $mailer->AllowEmpty = true;
         $mailer->XMailer = null;
-        $mailer->UseSMTPUTF8 = $message->requiresSmtpUtf8() || $envelope->requiresSmtpUtf8();
+        $mailer->UseSMTPUTF8 = $message->requiresSmtpUtf8($envelope);
 
         try {
             $mailer->isHTML($message->body->html !== null);

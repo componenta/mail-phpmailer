@@ -31,7 +31,7 @@ try {
         Body::html('<b>HTML</b><img src="cid:image@example.org">', "hello\n.world"),
         to: ($input['case_distinct'] ?? false) ? [new Address('User@example.org'), new Address('user@example.org')] : [new Address('to@example.org')],
         cc: [new Address('cc@example.org')],
-        bcc: [new Address('hidden@example.org')],
+        bcc: [new Address(($input['utf8_bcc'] ?? false) ? 'é-hidden@example.org' : 'hidden@example.org')],
         replyTo: [new Address('reply@example.org')],
         sender: new Address('sender@example.org'),
         attachments: [$attachment, $attachment, new Attachment('image.png', "\x89PNG", 'image/png', 'image@example.org')],

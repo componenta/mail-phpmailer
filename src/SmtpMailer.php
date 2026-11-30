@@ -19,7 +19,7 @@ final readonly class SmtpMailer implements MailerInterface
     {
         $envelope ??= $message->envelope();
         $wire = (new MimeEncoder())->encode($message, $envelope);
-        $utf8 = $message->requiresSmtpUtf8() || $envelope->requiresSmtpUtf8();
+        $utf8 = $message->requiresSmtpUtf8($envelope);
         $smtp = new CheckedSmtp();
         $smtp->setDebugLevel(SMTP::DEBUG_OFF);
         $smtp->setTimeout($this->config->timeout);
