@@ -1,0 +1,49 @@
+{
+    "name": "componenta/mail-phpmailer",
+    "description": "PHPMailer SMTP submission adapter for Componenta Mail.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5",
+        "componenta/mail": "^1.0 || dev-main",
+        "ext-mbstring": "*",
+        "ext-openssl": "*",
+        "phpmailer/phpmailer": "^7.2"
+    },
+    "require-dev": {
+        "pestphp/pest": "^4.0",
+        "phpstan/phpstan": "^2.1"
+    },
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/componenta/mail"
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "Componenta\\Mail\\PHPMailer\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Componenta\\Mail\\PHPMailer\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "@php vendor/bin/pest",
+        "analyse": "@php vendor/bin/phpstan analyse src --level=max --no-progress",
+        "integration": "python3 tests/integration.py",
+        "check": [
+            "@test",
+            "@analyse",
+            "@integration"
+        ]
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        },
+        "sort-packages": true
+    }
+}

@@ -1,0 +1,252 @@
+"""Real loopback SMTP integration tests; no external mail service."""
+import email
+import email.policy
+import json
+import pathlib
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+class Server:
+    def __init__(self, *, replies=None, final=b"250 2.0.0 queued as TEST123\r\n",
+                 utf8=False, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n"):
+        self.replies = replies or {}
+        self.final = final
+        self.utf8 = utf8
+        self.tls = tls
+        self.implicit = implicit
+        self.auth = auth
+        self.data_reply = data_reply
+        self.commands = []
+        self.wire = b""
+        self.errors = []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.sock.settimeout(5)
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def serve(self):
+        conn = None
+        try:
+            conn, _ = self.sock.accept()
+            conn.settimeout(5)
+            if self.implicit:
+                conn = self.tls.wrap_socket(conn, server_side=True)
+            stream = conn.makefile("rb")
+            conn.sendall(b"220 test.example.org ESMTP\r\n")
+            secure = self.implicit
+            while True:
+                line = stream.readline()
+                if not line:
+                    break
+                self.commands.append(line)
+                upper = line.upper()
+                if upper.startswith(b"EHLO"):
+                    caps = [b"test.example.org"]
+                    if self.tls and not secure:
+                        caps.append(b"STARTTLS")
+                    if self.auth and secure:
+                        caps.append(b"AUTH PLAIN")
+                    if self.utf8:
+                        caps.extend([b"SMTPUTF8", b"8BITMIME"])
+                    conn.sendall(b"".join(b"250-" + c + b"\r\n" for c in caps[:-1]) + b"250 " + caps[-1] + b"\r\n")
+                elif upper.startswith(b"HELO"):
+                    conn.sendall(b"250 hello\r\n")
+                elif upper == b"STARTTLS\r\n":
+                    conn.sendall(b"220 ready\r\n")
+                    stream.close()
+                    conn = self.tls.wrap_socket(conn, server_side=True)
+                    stream = conn.makefile("rb")
+                    secure = True
+                elif upper == b"AUTH PLAIN\r\n":
+                    conn.sendall(b"334 \r\n")
+                    credential = stream.readline()
+                    self.commands.append(credential)
+                    if credential.strip() == b"AHRlc3QtdXNlcgB0ZXN0LXBhc3N3b3Jk":
+                        conn.sendall(b"235 authenticated\r\n")
+                    else:
+                        conn.sendall(b"535 rejected\r\n")
+                elif upper.startswith(b"MAIL FROM:"):
+                    conn.sendall(self.replies.get("mail", b"250 sender ok\r\n"))
+                elif upper.startswith(b"RCPT TO:"):
+                    address = line.split(b"<", 1)[1].split(b">", 1)[0].decode()
+                    reply = self.replies.get(address, b"250 recipient ok\r\n")
+                    if reply is None:
+                        break
+                    conn.sendall(reply)
+                    if reply.startswith(b"421"):
+                        break
+                elif upper == b"DATA\r\n":
+                    conn.sendall(self.data_reply)
+                    if not self.data_reply.startswith(b"354"):
+                        continue
+                    chunks = []
+                    while True:
+                        part = stream.readline()
+                        if not part or part == b".\r\n":
+                            break
+                        chunks.append(part[1:] if part.startswith(b"..") else part)
+                    self.wire = b"".join(chunks)
+                    if self.final is None:
+                        break
+                    conn.sendall(self.final)
+                    if not self.final.endswith(b"\r\n"):
+                        break
+                elif upper == b"QUIT\r\n":
+                    conn.sendall(b"221 bye\r\n")
+                    break
+                else:
+                    conn.sendall(b"500 unexpected\r\n")
+            stream.close()
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+            # Expected on negative TLS/early-close tests.
+            pass
+        except Exception as exc:
+            self.errors.append(exc)
+        finally:
+            if conn is not None:
+                conn.close()
+            self.sock.close()
+
+    def run(self, **kwargs):
+        self.thread.start()
+        proc = subprocess.run(
+            ["php", str(ROOT / "tests/probe.php")],
+            input=json.dumps({"port": self.port, **kwargs}),
+            text=True, capture_output=True, cwd=ROOT, timeout=20, check=True,
+        )
+        self.thread.join(7)
+        if self.thread.is_alive() or self.errors:
+            raise AssertionError(f"SMTP fixture failed: {self.errors}")
+        if proc.stderr:
+            raise AssertionError(proc.stderr)
+        return json.loads(proc.stdout)
+
+
+class Integration(unittest.TestCase):
+    def test_success_mime_bcc_and_duplicate_binary_attachments(self):
+        server = Server()
+        result = server.run()
+        self.assertEqual(result["outcomes"], dict.fromkeys(["to@example.org", "cc@example.org", "hidden@example.org"], "accepted"))
+        self.assertIn(b"MAIL FROM:<sender@example.org>\r\n", server.commands)
+        self.assertIn(b"RCPT TO:<hidden@example.org>\r\n", server.commands)
+        msg = email.message_from_bytes(server.wire, policy=email.policy.default)
+        self.assertEqual(msg["Subject"], "Привет")
+        self.assertEqual(msg["Sender"].addresses[0].addr_spec, "sender@example.org")
+        self.assertEqual(msg["From"].addresses[0].display_name, "Å, B")
+        self.assertEqual(msg["Reply-To"].addresses[0].addr_spec, "reply@example.org")
+        self.assertIsNone(msg["Bcc"])
+        self.assertNotIn(b"hidden@example.org", server.wire)
+        self.assertEqual(msg["X-Trace"], "test")
+        self.assertEqual(msg["List-Unsubscribe"], "<mailto:unsubscribe@example.org>")
+        parts = list(msg.walk())
+        plain = next(p for p in parts if p.get_content_type() == "text/plain")
+        html = next(p for p in parts if p.get_content_type() == "text/html")
+        self.assertEqual(plain.get_payload(decode=True), b"hello\r\n.world")
+        self.assertIn(b"cid:image@example.org", html.get_payload(decode=True))
+        attachments = [p for p in parts if p.get_content_disposition() == "attachment"]
+        self.assertEqual(len(attachments), 2)
+        for part in attachments:
+            self.assertEqual(part.get_filename(), "résumé-" + "é" * 35 + ".bin")
+            self.assertEqual(part.get_payload(decode=True), b"\0\xffABC")
+        inline = next(p for p in parts if p.get_content_disposition() == "inline")
+        self.assertEqual(inline["Content-ID"], "<image@example.org>")
+        self.assertEqual(inline.get_payload(decode=True), b"\x89PNG")
+
+    def test_partial_recipients(self):
+        s = Server(replies={"cc@example.org": b"450 later\r\n", "hidden@example.org": b"550 denied\r\n"})
+        self.assertEqual(s.run()["outcomes"], {"to@example.org": "accepted", "cc@example.org": "temporary_failure", "hidden@example.org": "permanent_failure"})
+        self.assertIn(b"DATA\r\n", s.commands)
+
+    def test_all_rejected_does_not_send_data(self):
+        s = Server(replies={a: b"550 denied\r\n" for a in ["to@example.org", "cc@example.org", "hidden@example.org"]})
+        self.assertEqual(set(s.run()["outcomes"].values()), {"permanent_failure"})
+        self.assertNotIn(b"DATA\r\n", s.commands)
+
+    def test_mail_from_and_data_rejections(self):
+        for kw, status in [
+            ({"replies": {"mail": b"550 denied\r\n"}}, "permanent_failure"),
+            ({"data_reply": b"451 later\r\n"}, "temporary_failure"),
+            ({"final": b"554 denied\r\n"}, "permanent_failure"),
+            ({"final": b"451 later\r\n"}, "temporary_failure"),
+        ]:
+            with self.subTest(kw=kw):
+                s = Server(**kw)
+                self.assertEqual(set(s.run()["outcomes"].values()), {status})
+
+    def test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients(self):
+        for final in [None, b"250", b"250 OK", b"250-queued\r\n"]:
+            with self.subTest(final=final):
+                s = Server(replies={"hidden@example.org": b"550 denied\r\n"}, final=final)
+                self.assertEqual(s.run()["outcomes"], {"to@example.org": "unknown", "cc@example.org": "unknown", "hidden@example.org": "permanent_failure"})
+
+    def test_disconnect_before_data_is_safe_to_retry(self):
+        for reply in [None, b"421 closing\r\n"]:
+            s = Server(replies={"cc@example.org": reply})
+            self.assertEqual(set(s.run()["outcomes"].values()), {"temporary_failure"})
+            self.assertNotIn(b"DATA\r\n", s.commands)
+
+    def test_explicit_envelope_with_empty_reverse_path(self):
+        s = Server()
+        self.assertEqual(s.run(override=True)["outcomes"], {"override@example.org": "accepted"})
+        self.assertIn(b"MAIL FROM:<>\r\n", s.commands)
+        self.assertIn(b"RCPT TO:<override@example.org>\r\n", s.commands)
+        self.assertNotIn(b"RCPT TO:<to@example.org>\r\n", s.commands)
+        msg = email.message_from_bytes(s.wire, policy=email.policy.default)
+        self.assertEqual(msg["To"].addresses[0].addr_spec, "to@example.org")
+
+    def test_smtputf8_capability(self):
+        s = Server(utf8=False)
+        self.assertTrue(s.run(utf8=True)["exception"].endswith("UnsupportedFeatureException"))
+        self.assertFalse(any(c.startswith(b"MAIL FROM") for c in s.commands))
+        s = Server(utf8=True)
+        self.assertEqual(s.run(utf8=True, override=True)["outcomes"], {"ü@example.org": "accepted"})
+        self.assertIn(b"MAIL FROM:<> SMTPUTF8\r\n", s.commands)
+        self.assertIn("RCPT TO:<ü@example.org>\r\n".encode(), s.commands)
+        msg = email.message_from_bytes(s.wire, policy=email.policy.default)
+        self.assertEqual(msg["From"].addresses[0].addr_spec, "é@example.org")
+        self.assertEqual(msg["From"].addresses[0].display_name, "Å, B")
+
+    def test_starttls_never_downgrades(self):
+        s = Server()
+        result = s.run(encryption="starttls")
+        self.assertTrue(result["exception"].endswith("TransportException"))
+        self.assertFalse(any(c.startswith(b"MAIL FROM") or c.startswith(b"AUTH") for c in s.commands))
+
+    def test_tls_authentication_and_certificate_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = str(pathlib.Path(directory) / "key.pem")
+            cert = str(pathlib.Path(directory) / "cert.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                            "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            for implicit in [False, True]:
+                with self.subTest(implicit=implicit):
+                    s = Server(tls=context, implicit=implicit, auth=True)
+                    mode = "implicit" if implicit else "starttls"
+                    result = s.run(encryption=mode, host="localhost", ca=cert, auth=True)
+                    self.assertEqual(set(result["outcomes"].values()), {"accepted"})
+                    self.assertIn(b"AUTH PLAIN\r\n", s.commands)
+                    if not implicit:
+                        self.assertLess(s.commands.index(b"STARTTLS\r\n"), s.commands.index(b"AUTH PLAIN\r\n"))
+            for host, ca in [("localhost", None), ("127.0.0.1", cert)]:
+                with self.subTest(host=host, ca=ca):
+                    s = Server(tls=context, auth=True)
+                    result = s.run(encryption="starttls", host=host, ca=ca, auth=True)
+                    self.assertTrue(result["exception"].endswith("TransportException"))
+                    self.assertNotIn(b"AUTH PLAIN\r\n", s.commands)
+                    self.assertFalse(any(c.startswith(b"MAIL FROM") for c in s.commands))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

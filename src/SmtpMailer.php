@@ -1,0 +1,162 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Componenta\Mail\PHPMailer;
+
+use Componenta\Mail\{Envelope, MailerInterface, Message, RecipientResult, RecipientStatus, SendResult};
+use Componenta\Mail\Exception\{MailExceptionInterface, TransportException, UnsupportedFeatureException};
+use Componenta\Mail\PHPMailer\Internal\{CheckedSmtp, MimeEncoder, Reply};
+use PHPMailer\PHPMailer\SMTP;
+
+final readonly class SmtpMailer implements MailerInterface
+{
+    public function __construct(private SmtpConfig $config)
+    {
+    }
+
+    public function send(Message $message, ?Envelope $envelope = null): SendResult
+    {
+        $envelope ??= $message->envelope();
+        $wire = (new MimeEncoder())->encode($message, $envelope);
+        $utf8 = $message->requiresSmtpUtf8() || $envelope->requiresSmtpUtf8();
+        $smtp = new CheckedSmtp();
+        $smtp->setDebugLevel(SMTP::DEBUG_OFF);
+        $smtp->setTimeout($this->config->timeout);
+        $smtp->Timelimit = $this->config->timeout;
+        $smtp->setSMTPUTF8($utf8);
+
+        /** @var array<string, RecipientStatus> $statuses */
+        $statuses = [];
+        /** @var list<\Componenta\Mail\Address> $pending */
+        $pending = [];
+        $dataAttempted = false;
+        $transportId = null;
+        $safeQuit = false;
+        try {
+            $this->connect($smtp);
+            if ($utf8 && !$smtp->getServerExt('SMTPUTF8')) {
+                throw new UnsupportedFeatureException('SMTP server does not advertise SMTPUTF8.');
+            }
+
+            if (!$smtp->mail($envelope->sender?->email ?? '')) {
+                $code = $smtp->replyCode();
+                $safeQuit = $code !== null && $code !== 421;
+                return SendResult::uniform($envelope, Reply::rejection($code) ?? RecipientStatus::TemporaryFailure);
+            }
+
+            foreach ($envelope->recipients as $recipient) {
+                if ($smtp->recipient($recipient->email)) {
+                    $pending[] = $recipient;
+                    continue;
+                }
+                $code = $smtp->replyCode();
+                $rejection = Reply::rejection($code);
+                if ($rejection === null || $code === 421) {
+                    // Abort without DATA. Even recipients accepted at RCPT have not
+                    // been handed off. Unattempted recipients can safely be retried.
+                    return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);
+                }
+                $statuses[$recipient->email] = $rejection;
+            }
+
+            if ($pending === []) {
+                $safeQuit = true;
+                return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);
+            }
+
+            $dataAttempted = true;
+            $accepted = $smtp->data($wire);
+            $code = $smtp->replyCode();
+            $status = $accepted && $code === 250
+                ? RecipientStatus::Accepted
+                : (Reply::rejection($code) ?? RecipientStatus::Unknown);
+            $safeQuit = $status !== RecipientStatus::Unknown && $code !== 421;
+            foreach ($pending as $recipient) {
+                $statuses[$recipient->email] = $status;
+            }
+            if ($status === RecipientStatus::Accepted) {
+                $id = $smtp->getLastTransactionID();
+                if (is_string($id) && preg_match('/\A[\x21-\x7e]{1,256}\z/D', $id) === 1) {
+                    $transportId = $id;
+                }
+            }
+            return self::result($envelope, $statuses, RecipientStatus::Unknown, $transportId);
+        } catch (\Throwable $e) {
+            if ($dataAttempted) {
+                // Never propagate a retryable exception after a possible handoff.
+                return self::result($envelope, $statuses, RecipientStatus::Unknown, $transportId);
+            }
+            if ($e instanceof MailExceptionInterface) {
+                throw $e;
+            }
+            // All RCPT decisions already received remain meaningful. No DATA was sent.
+            if ($statuses !== [] || $pending !== []) {
+                return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);
+            }
+            throw new TransportException('SMTP submission failed before DATA.');
+        } finally {
+            // Cleanup must not change a known submission outcome. Never send QUIT
+            // into a potentially unfinished DATA transaction.
+            if ($safeQuit) {
+                try {
+                    $smtp->quit();
+                } catch (\Throwable) {
+                }
+            }
+            try {
+                $smtp->close();
+            } catch (\Throwable) {
+            }
+        }
+    }
+
+    private function connect(CheckedSmtp $smtp): void
+    {
+        $config = $this->config;
+        $options = ['ssl' => [
+            'verify_peer' => true,
+            'verify_peer_name' => true,
+            'allow_self_signed' => false,
+            'peer_name' => $config->host,
+            'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
+        ]];
+        if ($config->caFile !== null) {
+            $options['ssl']['cafile'] = $config->caFile;
+        }
+        $host = ($config->encryption === Encryption::ImplicitTls ? 'ssl://' : '') . $config->host;
+        if (!$smtp->connect($host, $config->port, $config->timeout, $options)
+            || $smtp->replyCode() !== 220
+            || !$smtp->hello($config->helo)
+        ) {
+            throw new TransportException('SMTP connection or greeting failed.');
+        }
+        if ($config->encryption === Encryption::StartTls) {
+            if (!$smtp->getServerExt('STARTTLS') || !$smtp->startTLS() || !$smtp->hello($config->helo)) {
+                throw new TransportException('Required SMTP STARTTLS negotiation failed.');
+            }
+        }
+        if ($config->credentials !== null
+            && !$smtp->authenticate($config->credentials->username, $config->credentials->password())
+        ) {
+            throw new TransportException('SMTP authentication failed.');
+        }
+    }
+
+    /** @param array<string, RecipientStatus> $statuses */
+    private static function result(
+        Envelope $envelope,
+        array $statuses,
+        RecipientStatus $fallback,
+        ?string $transportId = null,
+    ): SendResult {
+        $results = array_map(
+            static fn(\Componenta\Mail\Address $address): RecipientResult => new RecipientResult(
+                $address,
+                $statuses[$address->email] ?? $fallback,
+            ),
+            $envelope->recipients,
+        );
+        return new SendResult($envelope, $results, $transportId);
+    }
+}

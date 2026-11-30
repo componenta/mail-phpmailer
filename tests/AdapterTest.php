@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+use Componenta\Mail\{Address, Attachment, Body, Envelope, Headers, Message};
+use Componenta\Mail\Exception\{InvalidMessageException, UnsupportedFeatureException};
+use Componenta\Mail\PHPMailer\{Encryption, SmtpConfig, SmtpCredentials};
+use Componenta\Mail\PHPMailer\Internal\{MimeEncoder, Reply};
+use Componenta\Mail\RecipientStatus;
+use PHPMailer\PHPMailer\PHPMailer;
+
+test('configuration defaults to required TLS and rejects injection and plaintext authentication', function (): void {
+    expect((new SmtpConfig('smtp.example.org'))->encryption)->toBe(Encryption::StartTls);
+    foreach (['', 'ssl://host', 'host:465', 'a;b', "a\r\nEHLO b", '-host', 'host.'] as $host) {
+        expect(fn () => new SmtpConfig($host))->toThrow(InvalidMessageException::class);
+    }
+    expect(fn () => new SmtpConfig('localhost', port: 0))->toThrow(InvalidMessageException::class);
+    expect(fn () => new SmtpConfig('localhost', timeout: 0))->toThrow(InvalidMessageException::class);
+    expect(fn () => new SmtpConfig('localhost', Encryption::None, credentials: new SmtpCredentials('a', 'secret')))
+        ->toThrow(InvalidMessageException::class);
+    expect(fn () => new SmtpConfig('localhost', helo: "localhost\r\nMAIL FROM:<x>"))->toThrow(InvalidMessageException::class);
+    expect(fn () => new SmtpCredentials('', 'p'))->toThrow(InvalidMessageException::class);
+    expect(fn () => new SmtpCredentials('u', "p\0"))->toThrow(InvalidMessageException::class);
+    $credentials = new SmtpCredentials('alice', 'very-secret');
+    expect($credentials->password())->toBe('very-secret')
+        ->and($credentials->__debugInfo())->toBe(['username' => '[redacted]', 'password' => '[redacted]']);
+    expect(fn () => serialize($credentials))->toThrow(LogicException::class);
+});
+
+test('reply classification rejects incomplete or inconsistent replies', function (): void {
+    foreach (['', '250', "250 OK", "250-\r\n", "250-hello\r\n550 final\r\n", "250foo\r\n", "250 OK\n"] as $bad) {
+        expect(Reply::code($bad))->toBeNull();
+    }
+    expect(Reply::code("250-hello\r\n250 OK\r\n"))->toBe(250)
+        ->and(Reply::code("550\r\n"))->toBe(550)
+        ->and(Reply::rejection(450))->toBe(RecipientStatus::TemporaryFailure)
+        ->and(Reply::rejection(550))->toBe(RecipientStatus::PermanentFailure)
+        ->and(Reply::rejection(250))->toBeNull()
+        ->and(Reply::rejection(null))->toBeNull();
+});
+
+test('MIME encoding preserves duplicate attachments, explicit alternatives and sender while hiding Bcc', function (): void {
+    $file = new Attachment('résumé.txt', "abc\0", 'application/octet-stream');
+    $message = new Message(
+        new Address('from@example.org', 'Name'),
+        'Subject',
+        Body::html('<b>HTML</b>', ''),
+        [new Address('to@example.org')],
+        bcc: [new Address('secret@example.org')],
+        sender: new Address('agent@example.org', 'Agent'),
+        attachments: [$file, $file, new Attachment('zero.png', '0', 'image/png', 'a@example.org')],
+        headers: new Headers(['X-Test' => 'trace']),
+    );
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    expect($wire)->toContain('Sender: Agent <agent@example.org>', 'multipart/alternative', 'multipart/related', 'Content-ID: <a@example.org>', "x-test: trace")
+        ->not->toContain('secret@example.org', 'Bcc:')
+        ->and(substr_count($wire, "filename*=UTF-8''r%C3%A9sum%C3%A9.txt"))->toBe(2);
+});
+
+test('unsupported MIME structures and case collisions are rejected without changing the global validator', function (): void {
+    $original = PHPMailer::$validator;
+    $from = new Address('from@example.org');
+    $encoder = new MimeEncoder();
+    $message = new Message($from, 'x', Body::plain('x'), [new Address('User@example.org'), new Address('user@example.org')]);
+    expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
+    expect(PHPMailer::$validator)->toBe($original);
+    $message = new Message($from, 'x', Body::plain('x'), [new Address('user@example.org')], attachments: [new Attachment('x.eml', 'x', 'message/rfc822')]);
+    expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
+});
+
+test('SMTPUTF8 MIME keeps addresses intact and quotes names via encoded words', function (): void {
+    $message = new Message(new Address('é@example.org', 'Å, B'), 'Привет', Body::plain('0'), [new Address('user@example.org')]);
+    $wire = (new MimeEncoder())->encode($message, new Envelope(null, [new Address('ü@example.org')]));
+    expect($wire)->toContain('<é@example.org>', '=?UTF-8?B?', 'MA==')
+        ->not->toContain('ü@example.org', "From: Å, B");
+});

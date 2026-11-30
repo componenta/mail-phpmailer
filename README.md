@@ -1,0 +1,45 @@
+# Componenta Mail PHPMailer
+
+SMTP submission adapter for [Componenta Mail](https://github.com/componenta/mail) using PHPMailer 7.2+. PHP 8.5+, mbstring and OpenSSL required.
+
+## Usage
+
+```php
+use Componenta\Mail\{Address, Body, Message};
+use Componenta\Mail\PHPMailer\{Encryption, SmtpConfig, SmtpCredentials, SmtpMailer};
+
+$mailer = new SmtpMailer(new SmtpConfig(
+    host: 'smtp.example.org',
+    encryption: Encryption::StartTls,
+    port: 587,
+    credentials: new SmtpCredentials($username, $password),
+));
+$result = $mailer->send(new Message(
+    from: new Address('orders@example.org'),
+    subject: 'Order confirmation',
+    body: Body::html('<p>Thank you.</p>', 'Thank you.'),
+    to: [new Address('customer@example.net')],
+));
+```
+
+Use port 465 with Encryption::ImplicitTls. STARTTLS is mandatory by default; no silent plaintext fallback. Peer and hostname verification cannot be disabled. A trusted local CA file may be supplied for private certificate authorities. Unencrypted SMTP requires explicit Encryption::None and cannot use credentials. Configuration is trusted application data (never accept an arbitrary SMTP host or CA file from a request). Passwords are redacted in debug output and credentials refuse serialization. PHP's exception argument settings and application logging still need appropriate production hardening.
+
+## Semantics
+
+- Every send creates a fresh MIME encoder and SMTP connection. No global configuration, connection reuse or retry. PHPMailer's static validator is temporarily scoped and restored during synchronous MIME generation.
+- PHPMailer constructs multipart bodies, boundaries, transfer encoding, SMTP commands, dot stuffing and the underlying connection. Small internal extensions preserve explicit empty text alternatives, the Sender header, all attachments (including identical ones), and RFC 2231 filename parameters; they also reject truncated SMTP replies and incomplete writes.
+- The effective envelope determines MAIL FROM/RCPT TO independently of visible headers. Bcc is never emitted as a header. SMTPUTF8 must be advertised if required by the message or effective envelope. Unsupported message forms are rejected before DATA; PHPMailer's case-insensitive recipient deduplication means case-only collisions in header address lists are rejected, not silently lost. The underlying PHPMailer EAI address validator can be narrower than Componenta Mail's. Supplementary structured headers must be short ASCII values in their own grammar. Encapsulated multipart/* and message/* attachments are not supported. ASCII DNS hostnames and IPv4 are supported; use a DNS hostname for normal TLS verification. IPv6 literals, OAuth, DKIM signing, connection pooling and DSN options are not exposed in this version.
+- MIME text line endings are normalized to CRLF. Bodies and attachments use base64 transfer encoding. Wire messages are checked before submission for overlong lines and Bcc leakage. Attachments are in-memory snapshots; this is not a streaming MIME writer. No automatic HTML-to-text conversion.
+- RCPT acceptance is provisional until final DATA acceptance. A complete 250 DATA response means Accepted, not proof of delivery. A complete 4xx/5xx rejection means TemporaryFailure/PermanentFailure. Lost or malformed final responses and exceptions after DATA starts are conservatively Unknown for affected recipients. Previously rejected recipients retain their result. If a transaction is aborted before DATA, unsubmitted recipients are safe to retry. A failure to establish the SMTP session or an unsupported message may throw a transport exception before handoff. Do not automatically retry Unknown or Accepted. Cleanup never changes a submission result. The transport ID is optional and is not an idempotency key.
+- Protocol transcripts and raw SMTP errors are not exposed by this adapter; server responses and message contents can contain sensitive data.
+
+## Development
+
+The core package is currently available from its Git repository (dev-main). This repository declares it explicitly for development. Before public release, publish a compatible core release and require the corresponding stable version. When consuming the development version in another project, configure the core VCS repository and allow that specific dev version in the root Composer project.
+
+```sh
+composer install
+composer check
+```
+
+Pest tests cover configuration and MIME encoding. Python integration tests launch a loopback SMTP server and invoke the real adapter. They use no external SMTP service or real credentials. Certificate tests use a temporary local CA/certificate. The SMTP adapter does not implement a queue, retry policy, or DI integration.
