@@ -89,3 +89,5 @@ A configured IPv4 `helo` identity is rendered as a bracketed address literal in 
 Password authentication supports PHPMailer's PLAIN, LOGIN and CRAM-MD5 mechanisms over verified TLS. RFC 4954 allows SASL challenges beyond the ordinary 512-octet SMTP reply limit: an expected first `334 ` line has a separate local cap of 12,288 wire octets including the prefix and CRLF. A complete invalid Base64 challenge cancels AUTH without transmitting credentials; incomplete or oversized challenges abort the connection. Other SMTP replies retain the ordinary limits. OAuth remains unsupported.
 
 Independent SMTP fault tests exercise cancellation at both the initial SASL challenge and the LOGIN password challenge. They also verify that a valid extended CRAM-MD5 challenge succeeds; targeted mutations disable these guarantees to ensure the tests detect the behavioral regressions.
+
+Quoted ASCII attachment parameters are checked against the actual escaped wire-line length; if the 76-octet folding budget would be exceeded, the encoder uses RFC 2231 continuations instead. This preserves literal quotation marks without relying on unusually long quoted parameter lines.

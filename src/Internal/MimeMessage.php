@@ -171,7 +171,12 @@ final class MimeMessage extends PHPMailer
         if (strlen($value) <= 60 && preg_match('/\A[\x20-\x7e]+\z/D', $value) === 1
             && !str_contains($value, '=?')
         ) {
-            return ";\r\n " . $name . '="' . addcslashes($value, "\\\"") . '"';
+            // Escaping quotes increases the wire length. Check the actual
+            // folded line before deciding that a quoted parameter fits.
+            $line = ' ' . $name . '="' . addcslashes($value, "\\\"") . '"';
+            if (strlen($line) <= 76) {
+                return ";\r\n" . $line;
+            }
         }
 
         // Split only between complete UTF-8 characters. Splitting inside a

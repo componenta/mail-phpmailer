@@ -137,6 +137,9 @@ test('attachment filename parameters round trip including short Unicode, quoted 
         new Attachment(str_repeat('x', 60), 'a'),
         new Attachment(str_repeat('x', 61), 'b'),
         new Attachment('a "quoted".bin', "\0\xff"),
+        new Attachment(str_repeat('"', 32), 'quoted boundary'),
+        new Attachment(str_repeat('"', 33), 'quoted overflow'),
+        new Attachment(str_repeat('"', 58) . '.x', 'many escaped quotes'),
         new Attachment(str_repeat('é', 7) . ' %.txt', 'c'),
         new Attachment(str_repeat('é', 22) . '.bin', 'd'),
         new Attachment(str_repeat('界', 512) . '.bin', 'long filename'),
@@ -152,10 +155,10 @@ test('attachment filename parameters round trip including short Unicode, quoted 
             ->and($part['name'])->toBe($attachment->filename)
             ->and($part['content'])->toBe(base64_encode($attachment->content));
     }
-    // SMTP's hard line limit is not a suitable line length for a MIME parameter.
-    // Encoded parameters must use continuations instead of arbitrarily long values.
+    // Enforce the folding budget for quoted and extended parameters alike.
+    // A filename's raw byte length is not its escaped parameter-line length.
     foreach (explode("\r\n", $wire) as $line) {
-        if (preg_match('/^ (?:filename|name)\*/', $line) === 1) {
+        if (preg_match('/^ (?:filename|name)(?:\*|=)/', $line) === 1) {
             expect(strlen($line))->toBeLessThanOrEqual(76);
         }
     }
@@ -174,4 +177,32 @@ test('address list syntax survives folding and escapes quoted display names', fu
     expect($decoded['addresses']['to'])->toBe(array_map(
         static fn(Address $address): array => [$address->email, $address->name], $recipients,
     ));
+});
+
+
+test('quote-heavy filename parameters stay within the wire budget and decode losslessly', function (): void {
+    // At 32 quotes the escaped filename line is exactly 76 octets; at 33
+    // quotes the filename parameter needs extended encoding instead.
+    $files = [
+        new Attachment(str_repeat('"', 32), 'first'),
+        new Attachment(str_repeat('"', 33), 'second'),
+    ];
+    $message = new Message(new Address('from@example.org'), 'subject',
+        Body::plain('body'), [new Address('to@example.org')], attachments: $files);
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    $decoded = parseWire($wire);
+    expect($decoded['defects'])->toBe([]);
+    foreach ($files as $index => $file) {
+        expect($decoded['parts'][$index + 1]['filename'])->toBe($file->filename);
+        expect($decoded['parts'][$index + 1]['name'])->toBe($file->filename);
+    }
+    $quoted = ' filename="' . str_repeat('\"', 32) . '"';
+    expect(strlen($quoted))->toBe(76);
+    expect($wire)->toContain($quoted . "\r\n");
+    expect($wire)->not->toContain(' filename="' . str_repeat('\"', 33) . '"');
+    foreach (explode("\r\n", $wire) as $line) {
+        if (str_starts_with($line, ' filename')) {
+            expect(strlen($line))->toBeLessThanOrEqual(76);
+        }
+    }
 });
