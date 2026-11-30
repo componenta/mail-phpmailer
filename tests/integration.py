@@ -300,6 +300,18 @@ class Integration(unittest.TestCase):
                 self.assertTrue(s.run()["exception"].endswith("TransportException"))
                 self.assertFalse(any(c.startswith(b"HELO ") or c.startswith(b"MAIL FROM") for c in s.commands))
 
+    def test_oversized_final_reply_is_not_acceptance(self):
+        s = Server(final=b"250 " + b"x" * 507 + b"\r\n")
+        self.assertEqual(s.run()["outcomes"], dict.fromkeys(
+            ["to@example.org", "cc@example.org", "hidden@example.org"], "unknown"))
+        self.assertNotIn(b"QUIT\r\n", s.commands)
+
+    def test_excessive_multiline_reply_aborts_without_fallback_or_mail(self):
+        s = Server(ehlo_reply=b"250-feature\r\n" * 128 + b"250 last\r\n")
+        result = s.run()
+        self.assertTrue(result.get("exception", "").endswith("TransportException"))
+        self.assertFalse(any(c.startswith((b"HELO ", b"MAIL FROM:")) for c in s.commands))
+
     def test_explicit_envelope_with_empty_reverse_path(self):
         s = Server()
         self.assertEqual(s.run(override=True)["outcomes"], {"override@example.org": "accepted"})

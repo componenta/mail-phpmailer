@@ -15,6 +15,7 @@ SMTP = "src/SmtpMailer.php"
 TRANSACTION = "src/Internal/SmtpTransaction.php"
 CHECKED = "src/Internal/CheckedSmtp.php"
 REPLY = "src/Internal/Reply.php"
+READER = "src/Internal/ReplyReader.php"
 HEADER = "src/Internal/MimeMessage.php"
 WRITER = "src/Internal/HeaderWriter.php"
 
@@ -30,7 +31,12 @@ MUTANTS = [
     ("allow_malformed_transaction_id", TRANSACTION, "is_string($id) && preg_match('/\\A[\\x21-\\x7e]{1,256}\\z/D', $id) === 1", "is_string($id)", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
     ("mark_missing_final_reply_retryable", CHECKED, "(Reply::rejection($code) ?? RecipientStatus::Unknown)", "(Reply::rejection($code) ?? RecipientStatus::TemporaryFailure)", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),
     ("mark_missing_data_prompt_unknown", CHECKED, "Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;", "Reply::rejection($code) ?? RecipientStatus::Unknown;", "test_disconnect_or_truncated_reply_before_data_body_is_safe_to_retry"),
-    ("accept_truncated_reply", CHECKED, "$valid = $ok && $code !== null && in_array($code, (array) $expect, true);", "$valid = $ok;", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),
+    # The former accept_truncated_reply mutation is now equivalent on the
+    # production path: ReplyReader refuses malformed framing before PHPMailer
+    # computes $ok. Keep all truncated-reply regressions and mutate the actual
+    # new resource boundaries instead. The general Pest run remains unfiltered.
+    ("accept_oversized_reply_line", READER, "private const MAX_LINE_BYTES = 512;", "private const MAX_LINE_BYTES = 513;", "test_oversized_final_reply_is_not_acceptance"),
+    ("accept_excessive_multiline_reply", READER, "private const MAX_LINES = 128;", "private const MAX_LINES = 129;", "test_excessive_multiline_reply_aborts_without_fallback_or_mail"),
     ("classify_5xx_as_temporary", REPLY, "return RecipientStatus::PermanentFailure;", "return RecipientStatus::TemporaryFailure;", "test_partial_recipients"),
     ("unconditional_helo_fallback", CHECKED, "if (!in_array($this->replyCode(), [500, 502, 504], true)) {", "if (false) {", "test_ehlo_fallback_only_for_complete_command_rejection"),
     ("skip_smtputf8_capability", SMTP, "if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {", "if (false) {", "test_smtputf8_capability"),

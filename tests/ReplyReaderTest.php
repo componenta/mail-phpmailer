@@ -38,6 +38,9 @@ test('SMTP reply reader accepts complete single and multiline responses at exact
 test('SMTP reply reader never returns partial, inconsistent or oversized replies as authoritative', function (): void {
     foreach ([
         '',
+        "\r\n",
+        "2\r\n",
+        "25\r\n",
         "250 truncated",
         "250 bare LF\n",
         "250-continuation\r\n",

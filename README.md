@@ -69,3 +69,5 @@ The mutation workflow enforces a minimum Pest score of 90% across all source cla
 Message-ID is generated afresh by PHPMailer using the validated From domain, not HTTP SERVER_NAME or the local machine hostname. It is not a stable idempotency key across submissions.
 
 The adapter opens sockets with an explicit stream context and never extends the application's `max_execution_time`. Incoming SMTP replies are limited to 512 octets per line (RFC 5321) and 128 lines per response (local resource limit). The reader applies the remaining per-response timeout before each blocking line read; it does not guarantee a global wall-clock submission deadline. Malformed, incomplete or oversized replies are not interpreted as accepted messages.
+
+The targeted fault suite now includes both incoming reply resource boundaries. The earlier `accept_truncated_reply` mutation of the downstream confirmation check became equivalent on the real transport path after the bounded reader started rejecting malformed replies first. The truncated-reply regression tests remain; the unrestricted Pest mutation analysis still includes the downstream check.

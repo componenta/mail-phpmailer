@@ -40,7 +40,7 @@ final class ReplyReader
                 // fgets reads at most length-1 bytes. A line exceeding 512
                 // bytes cannot have a complete CRLF within this bound.
                 $line = fgets($stream, self::MAX_LINE_BYTES + 1);
-                if ($line === false || !str_ends_with($line, "\r\n")
+                if ($line === false || strlen($line) < 5 || !str_ends_with($line, "\r\n")
                     || stream_get_meta_data($stream)['timed_out']
                 ) {
                     return '';
