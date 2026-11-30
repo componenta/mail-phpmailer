@@ -47,4 +47,5 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer install --no-interaction --prefer-dist
+      - run: python3 -m unittest discover -s tests -p test_mutation_runner.py
       - run: composer mutate:integration

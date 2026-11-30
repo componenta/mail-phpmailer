@@ -5,6 +5,7 @@ explicit mutations below, not all possible mutations in the adapter.
 """
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -69,13 +70,32 @@ def run(root, test=None):
     return subprocess.run(cmd, cwd=root, text=True, capture_output=True, timeout=90)
 
 
+def classify_result(returncode, output):
+    """Only an actual assertion failure of the selected test counts as a kill."""
+    if any(marker in output for marker in [
+        "SMTP fixture failed:", "subprocess.TimeoutExpired", "subprocess.CalledProcessError",
+        "PHP Fatal error", "PHP Parse error", "Failed to import test module",
+    ]):
+        return "invalid (fixture/runtime)"
+    if not re.search(r"^Ran 1 test in [0-9.]+s$", output, re.MULTILINE):
+        return "invalid (test selection)"
+    if returncode == 0 and re.search(r"^OK$", output, re.MULTILINE):
+        return "survived"
+    # unittest reports errors separately from assertion failures. Neither
+    # a crashed test nor a mixed assertion failure + infrastructure error
+    # constitutes evidence that the behavioral regression was detected.
+    if returncode == 1 and re.search(r"^FAILED \(failures=[1-9][0-9]*\)$", output, re.MULTILINE):
+        return "killed"
+    return "invalid (unexpected exit)"
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="mail-smtp-mutants-") as directory:
         root = pathlib.Path(directory)
         for name in ["src", "tests", "vendor"]:
             shutil.copytree(ROOT / name, root / name)
         baseline = run(root)
-        if baseline.returncode:
+        if baseline.returncode or not re.search(r"^OK$", baseline.stdout + baseline.stderr, re.MULTILINE):
             raise SystemExit("Baseline integration suite failed:\n" + baseline.stdout + baseline.stderr)
         results = {}
         for item in MUTANTS:
@@ -105,14 +125,7 @@ def main():
                 else:
                     result = run(root, test)
                     output = result.stdout + result.stderr
-                    if result.returncode == 0:
-                        results[name] = "survived"
-                    elif any(marker in output for marker in ["SMTP fixture failed:", "subprocess.TimeoutExpired", "subprocess.CalledProcessError", "PHP Fatal error", "PHP Parse error", "Ran 0 tests", "Failed to import test module"]):
-                        results[name] = "invalid (fixture/runtime)"
-                    elif result.returncode == 1 and "FAILED (" in output:
-                        results[name] = "killed"
-                    else:
-                        results[name] = "invalid (unexpected exit)"
+                    results[name] = classify_result(result.returncode, output)
                     if results[name] != "killed":
                         print(output, flush=True)
             except subprocess.TimeoutExpired:
