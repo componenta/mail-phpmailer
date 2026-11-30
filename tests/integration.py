@@ -1,6 +1,7 @@
 """Real loopback SMTP integration tests; no external mail service."""
 import email
 import email.policy
+import email.header
 import json
 import pathlib
 import socket
@@ -186,7 +187,16 @@ class Integration(unittest.TestCase):
         s = Server()
         self.assertEqual(set(s.run(name=name, subject=subject)["outcomes"].values()), {"accepted"})
         msg = email.message_from_bytes(s.wire, policy=email.policy.default)
-        self.assertEqual(msg["From"].addresses[0].display_name, name)
+        # Python's structured address parser inserts spaces between adjacent
+        # encoded words in a phrase. RFC 2047 §6.2 says that this whitespace
+        # is ignored. Decode the original phrase with the independent
+        # RFC 2047 decoder and check the parsed mailbox separately.
+        from_value = next(value for key, value in msg.raw_items() if key.lower() == "from")
+        phrase, mailbox = from_value.rsplit("<", 1)
+        self.assertEqual(mailbox.strip(), "from@example.org>")
+        decoded = str(email.header.make_header(email.header.decode_header(phrase.strip())))
+        self.assertEqual(decoded, name)
+        self.assertEqual(msg["From"].addresses[0].addr_spec, "from@example.org")
         self.assertEqual(str(msg["Subject"]), subject)
         for line in s.wire.split(b"\r\n\r\n", 1)[0].split(b"\r\n"):
             if b"=?UTF-8?B?" in line:
