@@ -722,3 +722,34 @@ test('credentials are not sent after legacy HELO fallback over either TLS mode',
         expect($submission['wire'])->toBe('');
     }
 });
+
+
+test('only EHLO, never multiline HELO greeting text, negotiates SMTP extensions', function (): void {
+    $message = new Message(new Address('é@example.org'), 'subject',
+        Body::plain('body'), [new Address('to@example.org')]);
+    $submission = submitToFixture([
+        'ehlo_reply' => "502 unsupported\r\n",
+        'helo_reply' => "250-test.example.org\r\n250-SMTPUTF8\r\n250 8BITMIME\r\n",
+    ], $message);
+    expect($submission['error'])->toBeInstanceOf(UnsupportedFeatureException::class);
+    expect($submission['result'])->toBeNull();
+    expect($submission['commands'])->toBe(["EHLO test.example.org\r\n", "HELO test.example.org\r\n"]);
+    expect($submission['wire'])->toBe('');
+
+    $submission = submitToFixture([
+        'ehlo_reply' => "502 unsupported\r\n",
+        'helo_reply' => "250-test.example.org\r\n250 STARTTLS\r\n",
+        'starttls_reply' => "454 unavailable\r\n",
+    ], encryption: Encryption::StartTls, trust: false);
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['result'])->toBeNull();
+    expect($submission['commands'])->toBe(["EHLO test.example.org\r\n", "HELO test.example.org\r\n"]);
+
+    $submission = submitToFixture([
+        'ehlo_reply' => "502 unsupported\r\n",
+        'helo_reply' => "250-test.example.org\r\n250 additional greeting text\r\n",
+    ]);
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(
+        ['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted',
+    ));
+});

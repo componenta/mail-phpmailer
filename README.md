@@ -95,3 +95,5 @@ Quoted ASCII attachment parameters are checked against the actual escaped wire-l
 The independent MIME oracle checks decoded headerregistry parameter values directly rather than Python's legacy filename convenience accessor, which can normalize literal outer quotes or spaces after parsing. Both Content-Type `name` and Content-Disposition `filename` are verified separately.
 
 EHLO extension keywords are normalized case-insensitively as required by RFC 5321 §4.1.1.1, without altering server greetings or extension parameters. AUTH is attempted only after successful extended SMTP negotiation, never after HELO fallback, even over verified TLS. Servers lacking a supported advertised authentication mechanism fail before MAIL FROM.
+
+Only EHLO replies advertise ESMTP extensions. Multiline HELO greeting text is never interpreted as an extension announcement; this prevents accidental STARTTLS or SMTPUTF8 negotiation after legacy fallback. The adapter does not implement optional SIZE predeclaration: actual SMTP size refusals remain classified according to their command and reply code.

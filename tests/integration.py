@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None, password_challenge=b"334 UGFzc3dvcmQ6\r\n", mixed_case_extensions=False, posttls_ehlo_reply=None):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None, password_challenge=b"334 UGFzc3dvcmQ6\r\n", mixed_case_extensions=False, posttls_ehlo_reply=None, helo_reply=b"250 hello\r\n"):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -37,6 +37,7 @@ class Server:
         self.password_challenge = password_challenge
         self.mixed_case_extensions = mixed_case_extensions
         self.posttls_ehlo_reply = posttls_ehlo_reply
+        self.helo_reply = helo_reply
         self.quit_reply = quit_reply
         self.hold_421 = hold_421
         self.starttls_reply = starttls_reply
@@ -96,7 +97,7 @@ class Server:
                             caps[i] = names.get(keyword, keyword) + sep + params
                     conn.sendall(b"".join(b"250-" + c + b"\r\n" for c in caps[:-1]) + b"250 " + caps[-1] + b"\r\n")
                 elif upper.startswith(b"HELO"):
-                    conn.sendall(b"250 hello\r\n")
+                    conn.sendall(self.helo_reply)
                 elif upper == b"STARTTLS\r\n":
                     conn.sendall(self.starttls_reply)
                     if not self.starttls_reply.startswith(b"220"):
@@ -465,6 +466,29 @@ class Integration(unittest.TestCase):
             self.assertEqual(set(result["outcomes"].values()), {"accepted"})
             self.assertIn(b"AUTH CRAM-MD5\r\n", server.commands)
             self.assertIn(b"DATA\r\n", server.commands)
+
+    def test_multiline_helo_never_advertises_smtp_extensions(self):
+        server = Server(ehlo_reply=b"502 unsupported\r\n",
+                        helo_reply=b"250-test.example.org\r\n250-SMTPUTF8\r\n250 8BITMIME\r\n")
+        result = server.run(utf8=True)
+        self.assertTrue(result.get("exception", "").endswith("UnsupportedFeatureException"))
+        self.assertEqual(server.commands, [
+            b"EHLO test.example.org\r\n", b"HELO test.example.org\r\n",
+        ])
+        self.assertEqual(server.wire, b"")
+
+        server = Server(ehlo_reply=b"502 unsupported\r\n",
+                        helo_reply=b"250-test.example.org\r\n250 STARTTLS\r\n",
+                        starttls_reply=b"454 unavailable\r\n")
+        result = server.run(encryption="starttls")
+        self.assertTrue(result.get("exception", "").endswith("TransportException"))
+        self.assertEqual(server.commands, [
+            b"EHLO test.example.org\r\n", b"HELO test.example.org\r\n",
+        ])
+
+        server = Server(ehlo_reply=b"502 unsupported\r\n",
+                        helo_reply=b"250-test.example.org\r\n250 additional greeting text\r\n")
+        self.assertEqual(set(server.run()["outcomes"].values()), {"accepted"})
 
     def test_mixed_case_ehlo_extensions_and_auth_after_helo(self):
         with tempfile.TemporaryDirectory() as directory:

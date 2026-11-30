@@ -51,6 +51,7 @@ MUTANTS = [
     ("reject_valid_extended_auth_challenge", READER, "private const MAX_AUTH_LINE_BYTES = 12288;", "private const MAX_AUTH_LINE_BYTES = 512;", "test_long_cram_md5_challenge_is_supported_only_during_auth"),
     ("ignore_authentication_rejection", SMTP, "|| !$smtp->authenticate($config->credentials->username, $config->credentials->password())", "|| (!$smtp->authenticate($config->credentials->username, $config->credentials->password()) && false)", "test_tls_authentication_and_certificate_validation"),
     ("authenticate_after_legacy_helo", SMTP, "!is_string($smtp->getServerExt('EHLO'))", "false", "test_mixed_case_ehlo_extensions_and_auth_after_helo"),
+    ("interpret_helo_text_as_extensions", CHECKED, "$normalized = explode(\"\\r\\n\", $original ?? '', 2)[0];", "$normalized = $original ?? '';", "test_multiline_helo_never_advertises_smtp_extensions"),
     ("keep_case_sensitive_ehlo_keywords", CHECKED, "strtoupper($match[2])", "$match[2]", "test_mixed_case_ehlo_extensions_and_auth_after_helo"),
     ("drop_sender_header", HEADER, "return $prefix . $headers;", "return $headers;", "test_success_mime_bcc_and_duplicate_binary_attachments"),
     ("expose_blind_recipient_in_header", HEADER, "return $prefix . $headers;", "return $prefix . $headers . $this->addrAppend('X-Blind', $this->bcc);", "test_success_mime_bcc_and_duplicate_binary_attachments"),

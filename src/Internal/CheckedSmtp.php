@@ -123,21 +123,20 @@ class CheckedSmtp extends SMTP
     /** @param string $type */
     protected function parseHelloFields($type): void
     {
-        if ($type !== 'EHLO') {
-            parent::parseHelloFields($type);
-            return;
-        }
-
-        // RFC 5321 §4.1.1.1: EHLO extension keywords are case-insensitive.
-        // Normalize only the keyword on extension lines, not the greeting,
-        // parameters or the actual server reply. PHPMailer's parser needs
-        // uppercase AUTH/SIZE keywords to recognize their parameter syntax.
         $original = $this->helo_rply;
-        $normalized = preg_replace_callback(
-            '/(\r\n250[- ])([A-Za-z0-9][A-Za-z0-9-]*)(?=[ \r\n])/',
-            static fn(array $match): string => $match[1] . strtoupper($match[2]),
-            $original ?? '',
-        );
+        if ($type === 'EHLO') {
+            // RFC 5321 §4.1.1.1: EHLO extension keywords are case-insensitive.
+            // Normalize only extension keywords, not greeting or parameters.
+            $normalized = preg_replace_callback(
+                '/(\r\n250[- ])([A-Za-z0-9][A-Za-z0-9-]*)(?=[ \r\n])/',
+                static fn(array $match): string => $match[1] . strtoupper($match[2]),
+                $original ?? '',
+            );
+        } else {
+            // HELO negotiates no extensions. PHPMailer otherwise interprets
+            // subsequent lines of a multiline HELO reply as EHLO capabilities.
+            $normalized = explode("\r\n", $original ?? '', 2)[0];
+        }
         if ($normalized === null) {
             throw new Exception('Unable to parse SMTP capabilities.');
         }
