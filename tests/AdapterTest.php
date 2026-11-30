@@ -307,3 +307,29 @@ test('header folding uses the recommended line budget without splitting mailbox 
     expect(\Componenta\Mail\PHPMailer\Internal\HeaderWriter::addresses('To', [[$mailbox, '']]))
         ->toBe("To:\r\n " . $mailbox . "\r\n");
 });
+
+
+test('message identity uses every core-accepted sender domain without hostname reinterpretation', function (): void {
+    $hadServerName = array_key_exists('SERVER_NAME', $_SERVER);
+    $previous = $_SERVER['SERVER_NAME'] ?? null;
+    try {
+        $_SERVER['SERVER_NAME'] = 'private-host.example.net';
+        $encoder = new MimeEncoder();
+        foreach (['0', '123', '123.456', 'localhost', '127.0.0.1', 'xn--bcher-kva.example', 'example.org'] as $domain) {
+            $message = new Message(
+                new Address('from@' . $domain), 'subject', Body::plain('body'),
+                [new Address('to@example.net')],
+            );
+            $wire = $encoder->encode($message, $message->envelope());
+            expect(preg_match('/(?:\A|\r\n)Message-ID: <[^<>\s]+@' . preg_quote($domain, '/') . '>\r\n/', $wire))->toBe(1);
+            expect($wire)->not->toContain('private-host.example.net');
+            expect($wire)->not->toContain('localhost.localdomain');
+        }
+    } finally {
+        if ($hadServerName) {
+            $_SERVER['SERVER_NAME'] = $previous;
+        } else {
+            unset($_SERVER['SERVER_NAME']);
+        }
+    }
+});

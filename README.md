@@ -66,7 +66,7 @@ After a complete rejection of the initial DATA command, the adapter restores PHP
 
 The mutation workflow enforces a minimum Pest score of 90% across all source classes, including uncovered mutations. The regular CI also checks production platform requirements and runs Composer's locked production dependency audit. The SMTP timeout limits connection and individual protocol operations; it is not an overall submission deadline.
 
-Message-ID is generated afresh by PHPMailer using the validated From domain, not HTTP SERVER_NAME or the local machine hostname. It is not a stable idempotency key across submissions.
+Message-ID is generated afresh by PHPMailer using the validated From domain directly, including numeric or single-label domains accepted by the core. No HTTP SERVER_NAME or machine-hostname fallback is used. It is not a stable idempotency key across submissions.
 
 The adapter opens sockets with an explicit stream context and never extends the application's `max_execution_time`. Incoming SMTP replies are limited to 512 octets per line (RFC 5321) and 128 lines per response (local resource limit). The reader applies the remaining monotonic per-response timeout before each blocking byte read, including a slow or fragmented line; it does not guarantee a global wall-clock submission deadline. Malformed, incomplete or oversized replies are not interpreted as accepted messages.
 

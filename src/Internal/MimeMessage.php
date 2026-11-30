@@ -53,6 +53,14 @@ final class MimeMessage extends PHPMailer
         return array_map(static fn(Address $address): array => [$address->email, $address->name], $addresses);
     }
 
+    protected function serverHostname(): string
+    {
+        // The core's domain is already validated. PHPMailer's default
+        // implementation interprets "0" as empty and rejects some numeric
+        // DNS names, allowing an unrelated host to replace the sender domain.
+        return $this->message->from->domain;
+    }
+
     public function alternativeExists(): bool
     {
         return $this->message->body->html !== null && $this->message->body->text !== null;
