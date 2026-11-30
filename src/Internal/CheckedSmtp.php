@@ -91,7 +91,7 @@ class CheckedSmtp extends SMTP
             // Do not start the body if an unsolicited reply is already
             // buffered behind the 354 prompt. No handoff has occurred.
             $this->assertCommandBoundary();
-        } elseif ($command === 'DATA' && !$valid) {
+        } elseif ($command === 'DATA') {
             $this->dataStatus = Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;
             // PHPMailer sets its state to DATA before reading the prompt.
             // A complete negative reply proves that no message body is
