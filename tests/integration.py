@@ -180,6 +180,28 @@ class Integration(unittest.TestCase):
         self.assertEqual(inline["Content-ID"], "<image@example.org>")
         self.assertEqual(inline.get_payload(decode=True), b"\x89PNG")
 
+    def test_long_unicode_and_ascii_headers_round_trip(self):
+        name = "Ж" * 95 + ' "Name", ' + "X" * 80
+        subject = " " + "ASCII " * 180 + "=?UTF-8?B?dGVzdA==?= "
+        s = Server()
+        self.assertEqual(set(s.run(name=name, subject=subject)["outcomes"].values()), {"accepted"})
+        msg = email.message_from_bytes(s.wire, policy=email.policy.default)
+        self.assertEqual(msg["From"].addresses[0].display_name, name)
+        self.assertEqual(str(msg["Subject"]), subject)
+        for line in s.wire.split(b"\r\n\r\n", 1)[0].split(b"\r\n"):
+            if b"=?UTF-8?B?" in line:
+                self.assertLessEqual(len(line), 76)
+
+    def test_case_distinct_recipient_local_parts(self):
+        s = Server()
+        outcomes = s.run(case_distinct=True)["outcomes"]
+        self.assertEqual(outcomes["User@example.org"], "accepted")
+        self.assertEqual(outcomes["user@example.org"], "accepted")
+        self.assertIn(b"RCPT TO:<User@example.org>\r\n", s.commands)
+        self.assertIn(b"RCPT TO:<user@example.org>\r\n", s.commands)
+        msg = email.message_from_bytes(s.wire, policy=email.policy.default)
+        self.assertEqual([a.addr_spec for a in msg["To"].addresses], ["User@example.org", "user@example.org"])
+
     def test_partial_recipients(self):
         s = Server(replies={"cc@example.org": b"450 later\r\n", "hidden@example.org": b"550 denied\r\n"})
         self.assertEqual(s.run()["outcomes"], {"to@example.org": "accepted", "cc@example.org": "temporary_failure", "hidden@example.org": "permanent_failure"})

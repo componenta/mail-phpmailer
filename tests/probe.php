@@ -26,10 +26,10 @@ try {
     $utf8 = $input['utf8'] ?? false;
     $attachment = new Attachment('résumé-' . str_repeat('é', 35) . '.bin', "\0\xffABC");
     $message = new Message(
-        new Address($utf8 ? 'é@example.org' : 'from@example.org', 'Å, B'),
-        'Привет',
+        new Address($utf8 ? 'é@example.org' : 'from@example.org', $input['name'] ?? 'Å, B'),
+        $input['subject'] ?? 'Привет',
         Body::html('<b>HTML</b><img src="cid:image@example.org">', "hello\n.world"),
-        to: [new Address('to@example.org')],
+        to: ($input['case_distinct'] ?? false) ? [new Address('User@example.org'), new Address('user@example.org')] : [new Address('to@example.org')],
         cc: [new Address('cc@example.org')],
         bcc: [new Address('hidden@example.org')],
         replyTo: [new Address('reply@example.org')],

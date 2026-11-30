@@ -52,17 +52,18 @@ test('MIME encoding preserves duplicate attachments, explicit alternatives and s
         headers: new Headers(['X-Test' => 'trace']),
     );
     $wire = (new MimeEncoder())->encode($message, $message->envelope());
-    expect($wire)->toContain('Sender: Agent <agent@example.org>', 'multipart/alternative', 'multipart/related', 'Content-ID: <a@example.org>', "x-test: trace")
+    expect($wire)->toContain('Sender: "Agent" <agent@example.org>', 'multipart/alternative', 'multipart/related', 'Content-ID: <a@example.org>', "x-test: trace")
         ->not->toContain('secret@example.org', 'Bcc:')
         ->and(substr_count($wire, "filename*=UTF-8''r%C3%A9sum%C3%A9.txt"))->toBe(2);
 });
 
-test('unsupported MIME structures and case collisions are rejected without changing the global validator', function (): void {
+test('case-distinct mailboxes are preserved and unsupported MIME structures rejected without changing the global validator', function (): void {
     $original = PHPMailer::$validator;
     $from = new Address('from@example.org');
     $encoder = new MimeEncoder();
     $message = new Message($from, 'x', Body::plain('x'), [new Address('User@example.org'), new Address('user@example.org')]);
-    expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
+    $wire = $encoder->encode($message, $message->envelope());
+    expect($wire)->toContain('User@example.org', 'user@example.org');
     expect(PHPMailer::$validator)->toBe($original);
     $message = new Message($from, 'x', Body::plain('x'), [new Address('user@example.org')], attachments: [new Attachment('x.eml', 'x', 'message/rfc822')]);
     expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
@@ -73,4 +74,48 @@ test('SMTPUTF8 MIME keeps addresses intact and quotes names via encoded words', 
     $wire = (new MimeEncoder())->encode($message, new Envelope(null, [new Address('ü@example.org')]));
     expect($wire)->toContain('<é@example.org>', '=?UTF-8?B?', 'MA==')
         ->not->toContain('ü@example.org', "From: Å, B");
+});
+
+test('RFC 2047 words and lines stay within limits and literal encoded words remain literal', function (): void {
+    $from = new Address('from@example.org', str_repeat('Ж', 80) . ', B');
+    $subject = ' ' . str_repeat('Long ASCII ', 120) . ' =?UTF-8?B?dGVzdA==?= ';
+    $message = new Message($from, $subject, Body::plain('x'), [new Address('to@example.org')],
+        headers: new Headers(['X-Long' => str_repeat('🧪', 120)]));
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    [$headers] = explode("\r\n\r\n", $wire, 2);
+    foreach (explode("\r\n", $headers) as $line) {
+        if (str_contains($line, '=?')) {
+            expect(strlen($line))->toBeLessThanOrEqual(76);
+            preg_match_all('/=\?UTF-8\?B\?[^?]+\?=/', $line, $matches);
+            foreach ($matches[0] as $word) {
+                expect(strlen($word))->toBeLessThanOrEqual(75);
+            }
+        }
+    }
+    preg_match('/(?:\A|\r\n)Subject:([^\r\n]*(?:\r\n [^\r\n]*)*)/', $headers, $match);
+    preg_match_all('/=\?UTF-8\?B\?([^?]+)\?=/', $match[1], $encoded);
+    expect(implode('', array_map('base64_decode', $encoded[1])))->toBe($subject);
+});
+
+test('MIME preparation does not change PHPMailer static validator or line ending state', function (): void {
+    $validator = PHPMailer::$validator;
+    $lineEnding = PHPMailer::getLE();
+    $outside = new class extends PHPMailer {
+        public static function changeLineEnding(string $value): void
+        {
+            static::setLE($value);
+        }
+    };
+    try {
+        PHPMailer::$validator = static fn(string $address): bool => false;
+        $outside::changeLineEnding("\n");
+        $message = new Message(new Address('é@example.org'), 'x', Body::plain('x'), [new Address('🙂@example.org')]);
+        $wire = (new MimeEncoder())->encode($message, $message->envelope());
+        expect($wire)->toContain("To: 🙂@example.org\r\n");
+        expect(PHPMailer::getLE())->toBe("\n");
+        expect((PHPMailer::$validator)('any@example.org'))->toBeFalse();
+    } finally {
+        PHPMailer::$validator = $validator;
+        $outside::changeLineEnding($lineEnding);
+    }
 });

@@ -21,26 +21,7 @@ final class MimeEncoder
         $mailer->XMailer = null;
         $mailer->UseSMTPUTF8 = $message->requiresSmtpUtf8() || $envelope->requiresSmtpUtf8();
 
-        // PHPMailer has a process-global validator; scope our selection to
-        // synchronous MIME preparation and restore it even when validation fails.
-        $validator = PHPMailer::$validator;
-        PHPMailer::$validator = 'eai';
         try {
-            self::check($mailer->setFrom($message->from->email, $message->from->name, false));
-            foreach ($message->to as $address) {
-                self::check($mailer->addAddress($address->email, $address->name));
-            }
-            foreach ($message->cc as $address) {
-                self::check($mailer->addCC($address->email, $address->name));
-            }
-            foreach ($message->bcc as $address) {
-                self::check($mailer->addBCC($address->email, $address->name));
-            }
-            foreach ($message->replyTo as $address) {
-                self::check($mailer->addReplyTo($address->email, $address->name));
-            }
-
-            $mailer->Subject = $message->subject;
             $mailer->isHTML($message->body->html !== null);
             $mailer->Body = PHPMailer::normalizeBreaks($message->body->html ?? $message->body->text ?? '', "\r\n");
             $mailer->AltBody = $message->body->html === null
@@ -54,17 +35,6 @@ final class MimeEncoder
                     throw new UnsupportedFeatureException('Encapsulated multipart and message attachments are not supported.');
                 }
             }
-            foreach ($message->headers->values as $name => $value) {
-                // Structured fields must not be turned into RFC 2047 encoded words.
-                if (!str_starts_with($name, 'x-') && !in_array($name, ['comments', 'keywords'], true)
-                    && (preg_match('/[^\x20-\x7e]/', $value) !== 0 || str_contains($value, '=?')
-                        || strlen($value) + strlen($name) + 2 > 900)
-                ) {
-                    throw new UnsupportedFeatureException('Unsupported structured header value.');
-                }
-                self::check($mailer->addCustomHeader($name, $value));
-            }
-
             self::check($mailer->preSend());
             $wire = $mailer->getSentMIMEMessage();
         } catch (MailExceptionInterface $e) {
@@ -74,8 +44,6 @@ final class MimeEncoder
             throw new UnsupportedFeatureException('PHPMailer cannot encode this message.');
         } catch (\Throwable) {
             throw new TransportException('Mail encoding failed before submission.');
-        } finally {
-            PHPMailer::$validator = $validator;
         }
 
         // PHPMailer's SMTP::data splits overlong lines, potentially corrupting headers.

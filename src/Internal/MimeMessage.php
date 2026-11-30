@@ -4,16 +4,54 @@ declare(strict_types=1);
 
 namespace Componenta\Mail\PHPMailer\Internal;
 
-use Componenta\Mail\Exception\UnsupportedFeatureException;
-use Componenta\Mail\Message;
+use Componenta\Mail\{Address, Message};
+use Componenta\Mail\Exception\InvalidMessageException;
 use PHPMailer\PHPMailer\PHPMailer;
 
 /** Uses PHPMailer for MIME construction; only adapts semantics PHPMailer does not preserve. @internal */
 final class MimeMessage extends PHPMailer
 {
+    /** @var string Keep PHPMailer's inherited static line ending state private to this subclass. */
+    protected static $LE = self::CRLF;
+
     public function __construct(private readonly Message $message)
     {
         parent::__construct(true);
+
+        // The core has already validated these immutable values. PHPMailer's
+        // public setters trim display names, deduplicate case-insensitively and
+        // mutate a process-global validator for EAI. Populate only the fields
+        // consumed by its MIME renderer, never call its send()/postSend().
+        $this->From = $message->from->email;
+        $this->FromName = $message->from->name;
+        $this->to = self::pairs($message->to);
+        $this->cc = self::pairs($message->cc);
+        $this->bcc = self::pairs($message->bcc);
+        $this->ReplyTo = self::pairs($message->replyTo);
+        $this->all_recipients = array_fill_keys(array_map(
+            static fn(Address $address): string => $address->email,
+            [...$message->to, ...$message->cc, ...$message->bcc],
+        ), true);
+    }
+
+    /** @param string $address
+     * @param mixed $patternselect
+     */
+    public static function validateAddress($address, $patternselect = null): bool
+    {
+        try {
+            return (new Address($address))->email === $address;
+        } catch (InvalidMessageException) {
+            return false;
+        }
+    }
+
+    /** @param list<Address> $addresses
+     * @return list<array{string, string}>
+     */
+    private static function pairs(array $addresses): array
+    {
+        return array_map(static fn(Address $address): array => [$address->email, $address->name], $addresses);
     }
 
     public function alternativeExists(): bool
@@ -59,36 +97,30 @@ final class MimeMessage extends PHPMailer
         // PHPMailer's Sender property is the SMTP reverse path, not the RFC 5322 Sender header.
         $sender = $this->message->sender;
         $prefix = $sender === null ? '' : $this->addrAppend('Sender', [[$sender->email, $sender->name]]);
-        return $prefix . parent::createHeader();
+        $headers = parent::createHeader();
+        foreach ($this->message->headers->values as $name => $value) {
+            $headers .= HeaderWriter::supplemental($name, $value);
+        }
+        return $prefix . $headers;
     }
 
-    /**
-     * Encode Unicode display names/subject with bounded RFC 2047 encoded words,
-     * even for SMTPUTF8. PHPMailer's SMTPUTF8 mode returns raw phrases without quoting.
-     * @param string $str
-     * @param string $position
+    /** @param string $type
+     * @param list<array{string, string}> $addr
      */
-    public function encodeHeader($str, $position = 'text'): string
+    public function addrAppend($type, $addr): string
     {
-        if (preg_match('/[^\x00-\x7f]/', $str) === 1 || str_contains($str, '=?')) {
-            $words = [];
-            for ($offset = 0, $length = strlen($str); $offset < $length;) {
-                $chunk = mb_strcut($str, $offset, 45, 'UTF-8');
-                if ($chunk === '') {
-                    throw new UnsupportedFeatureException('Unable to encode mail header.');
-                }
-                $words[] = '=?UTF-8?B?' . base64_encode($chunk) . '?=';
-                $offset += strlen($chunk);
-            }
-            return implode("\r\n ", $words);
-        }
-        $utf8 = $this->UseSMTPUTF8;
-        $this->UseSMTPUTF8 = false;
-        try {
-            return parent::encodeHeader($str, $position);
-        } finally {
-            $this->UseSMTPUTF8 = $utf8;
-        }
+        return HeaderWriter::addresses($type, $addr);
+    }
+
+    /** @param string $name
+     * @param string $value
+     */
+    public function headerLine($name, $value): string
+    {
+        // Use the original subject, not PHPMailer's trimmed Subject property.
+        return $name === 'Subject'
+            ? HeaderWriter::text($name, $this->message->subject)
+            : parent::headerLine($name, $value);
     }
 
     /**
