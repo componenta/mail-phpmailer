@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\Mail\PHPMailer\Internal;
 
+use Componenta\Mail\RecipientStatus;
 use PHPMailer\PHPMailer\Exception;
 use PHPMailer\PHPMailer\SMTP;
 
@@ -14,6 +15,8 @@ use PHPMailer\PHPMailer\SMTP;
  */
 final class CheckedSmtp extends SMTP
 {
+    private RecipientStatus $dataStatus = RecipientStatus::TemporaryFailure;
+
     /**
      * @param string $data
      * @param string $command
@@ -37,9 +40,46 @@ final class CheckedSmtp extends SMTP
     protected function sendCommand($command, $commandstring, $expect)
     {
         $this->last_reply = '';
+        if ($command === 'DATA') {
+            $this->dataStatus = RecipientStatus::TemporaryFailure;
+        } elseif ($command === 'DATA END') {
+            // Only this command can complete a submission. Mark ambiguity BEFORE
+            // attempting to write the terminator; a lost reply cannot be retried.
+            $this->dataStatus = RecipientStatus::Unknown;
+        }
+
         $ok = parent::sendCommand($command, $commandstring, $expect);
         $code = $this->replyCode();
-        return $ok && $code !== null && in_array($code, (array) $expect, true);
+        $valid = $ok && $code !== null && in_array($code, (array) $expect, true);
+
+        if ($command === 'DATA END') {
+            $this->dataStatus = $valid
+                ? RecipientStatus::Accepted
+                : (Reply::rejection($code) ?? RecipientStatus::Unknown);
+        } elseif ($command === 'DATA' && !$valid) {
+            $this->dataStatus = Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;
+        }
+        return $valid;
+    }
+
+    /** A new SMTP session is used for each message. */
+    public function dataStatus(): RecipientStatus
+    {
+        return $this->dataStatus;
+    }
+
+    /** @param string $host */
+    public function hello($host = ''): bool
+    {
+        if ($this->sendHello('EHLO', $host)) {
+            return true;
+        }
+        // Fall back only after an explicit, complete rejection of EHLO.
+        // A malformed/truncated reply is not proof that the session is synchronized.
+        if (!in_array($this->replyCode(), [500, 502, 504], true)) {
+            return false;
+        }
+        return $this->sendHello('HELO', $host);
     }
 
     /** @param string $from */

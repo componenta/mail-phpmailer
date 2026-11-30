@@ -66,12 +66,10 @@ final readonly class SmtpMailer implements MailerInterface
             }
 
             $dataAttempted = true;
-            $accepted = $smtp->data($wire);
+            $smtp->data($wire);
+            $status = $smtp->dataStatus();
             $code = $smtp->replyCode();
-            $status = $accepted && $code === 250
-                ? RecipientStatus::Accepted
-                : (Reply::rejection($code) ?? RecipientStatus::Unknown);
-            $safeQuit = $status !== RecipientStatus::Unknown && $code !== 421;
+            $safeQuit = $code !== 421 && ($status === RecipientStatus::Accepted || Reply::rejection($code) !== null);
             foreach ($pending as $recipient) {
                 $statuses[$recipient->email] = $status;
             }
@@ -84,8 +82,9 @@ final readonly class SmtpMailer implements MailerInterface
             return self::result($envelope, $statuses, RecipientStatus::Unknown, $transportId);
         } catch (\Throwable $e) {
             if ($dataAttempted) {
-                // Never propagate a retryable exception after a possible handoff.
-                return self::result($envelope, $statuses, RecipientStatus::Unknown, $transportId);
+                // Keep an authoritative final reply even if later metadata parsing
+                // fails. Before the terminator, no SMTP handoff was possible.
+                return self::result($envelope, $statuses, $smtp->dataStatus(), $transportId);
             }
             if ($e instanceof MailExceptionInterface) {
                 throw $e;
@@ -113,6 +112,10 @@ final readonly class SmtpMailer implements MailerInterface
 
     private function connect(CheckedSmtp $smtp): void
     {
+        if (!function_exists('stream_socket_client')) {
+            // PHPMailer can fall back to fsockopen, which cannot apply our TLS context.
+            throw new TransportException('SMTP requires stream_socket_client.');
+        }
         $config = $this->config;
         $options = ['ssl' => [
             'verify_peer' => true,

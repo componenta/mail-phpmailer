@@ -15,7 +15,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 queued as TEST123\r\n",
-                 utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n"):
+                 utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -24,6 +25,9 @@ class Server:
         self.implicit = implicit
         self.auth = auth
         self.data_reply = data_reply
+        self.ehlo_reply = ehlo_reply
+        self.greeting = greeting
+        self.auth_ok = auth_ok
         self.commands = []
         self.wire = b""
         self.errors = []
@@ -42,7 +46,10 @@ class Server:
             if self.implicit:
                 conn = self.tls.wrap_socket(conn, server_side=True)
             stream = conn.makefile("rb")
-            conn.sendall(b"220 test.example.org ESMTP\r\n")
+            conn.sendall(self.greeting)
+            if not self.greeting.endswith(b"\r\n"):
+                stream.close()
+                return
             secure = self.implicit
             while True:
                 line = stream.readline()
@@ -51,6 +58,11 @@ class Server:
                 self.commands.append(line)
                 upper = line.upper()
                 if upper.startswith(b"EHLO"):
+                    if self.ehlo_reply is not None:
+                        conn.sendall(self.ehlo_reply)
+                        if not self.ehlo_reply.endswith(b"\r\n"):
+                            break
+                        continue
                     caps = [b"test.example.org"]
                     if self.tls and not secure:
                         caps.append(b"STARTTLS")
@@ -73,7 +85,7 @@ class Server:
                     conn.sendall(b"334 \r\n")
                     credential = stream.readline()
                     self.commands.append(credential)
-                    if credential.strip() == b"AHRlc3QtdXNlcgB0ZXN0LXBhc3N3b3Jk":
+                    if self.auth_ok and credential.strip() == b"AHRlc3QtdXNlcgB0ZXN0LXBhc3N3b3Jk":
                         conn.sendall(b"235 authenticated\r\n")
                     else:
                         conn.sendall(b"535 rejected\r\n")
@@ -88,7 +100,11 @@ class Server:
                     if reply.startswith(b"421"):
                         break
                 elif upper == b"DATA\r\n":
+                    if self.data_reply is None:
+                        break
                     conn.sendall(self.data_reply)
+                    if not self.data_reply.endswith(b"\r\n"):
+                        break
                     if not self.data_reply.startswith(b"354"):
                         continue
                     chunks = []
@@ -197,6 +213,23 @@ class Integration(unittest.TestCase):
             self.assertEqual(set(s.run()["outcomes"].values()), {"temporary_failure"})
             self.assertNotIn(b"DATA\r\n", s.commands)
 
+    def test_disconnect_or_truncated_reply_before_data_body_is_safe_to_retry(self):
+        for reply in [None, b"354", b"354 incomplete", b"354-continued\r\n", b"250 unexpected\r\n"]:
+            with self.subTest(reply=reply):
+                s = Server(replies={"hidden@example.org": b"550 denied\r\n"}, data_reply=reply)
+                self.assertEqual(s.run()["outcomes"], {"to@example.org": "temporary_failure", "cc@example.org": "temporary_failure", "hidden@example.org": "permanent_failure"})
+                self.assertEqual(s.wire, b"")
+
+    def test_ehlo_fallback_only_for_complete_command_rejection(self):
+        s = Server(ehlo_reply=b"502 command not implemented\r\n")
+        self.assertEqual(set(s.run()["outcomes"].values()), {"accepted"})
+        self.assertIn(b"HELO test.example.org\r\n", s.commands)
+        for reply in [b"450 try later\r\n", b"250", b"250-continued\r\n", b"500 broken\n"]:
+            with self.subTest(reply=reply):
+                s = Server(ehlo_reply=reply)
+                self.assertTrue(s.run()["exception"].endswith("TransportException"))
+                self.assertFalse(any(c.startswith(b"HELO ") or c.startswith(b"MAIL FROM") for c in s.commands))
+
     def test_explicit_envelope_with_empty_reverse_path(self):
         s = Server()
         self.assertEqual(s.run(override=True)["outcomes"], {"override@example.org": "accepted"})
@@ -246,6 +279,11 @@ class Integration(unittest.TestCase):
                     self.assertIn(b"AUTH PLAIN\r\n", s.commands)
                     if not implicit:
                         self.assertLess(s.commands.index(b"STARTTLS\r\n"), s.commands.index(b"AUTH PLAIN\r\n"))
+            s = Server(tls=context, auth=True, auth_ok=False)
+            result = s.run(encryption="starttls", host="localhost", ca=cert, auth=True)
+            self.assertTrue(result["exception"].endswith("TransportException"))
+            self.assertIn(b"AUTH PLAIN\r\n", s.commands)
+            self.assertFalse(any(c.startswith(b"MAIL FROM") for c in s.commands))
             for host, ca in [("localhost", None), ("127.0.0.1", cert)]:
                 with self.subTest(host=host, ca=ca):
                     s = Server(tls=context, auth=True)
