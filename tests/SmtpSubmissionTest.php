@@ -690,3 +690,35 @@ test('AUTH LOGIN never sends the password after an invalid or oversized second c
         expect($submission['wire'])->toBe('');
     }
 });
+
+
+test('mixed-case EHLO extensions are negotiated without altering their parameters', function (): void {
+    $message = new Message(new Address('é@example.org'), 'subject',
+        Body::plain('body'), [new Address('to@example.org')]);
+    $submission = submitToFixture(
+        ['tls' => true, 'auth' => true, 'utf8' => true, 'mixed_case_extensions' => true],
+        $message, encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
+    );
+    expect(fixtureOutcomes($submission))->toBe(['to@example.org' => 'accepted']);
+    expect($submission['commands'])->toContain("STARTTLS\r\n", "AUTH PLAIN\r\n",
+        "MAIL FROM:<é@example.org> SMTPUTF8 BODY=8BITMIME\r\n");
+});
+
+test('credentials are not sent after legacy HELO fallback over either TLS mode', function (): void {
+    foreach ([
+        [Encryption::ImplicitTls, ['implicit' => true, 'ehlo_reply' => "502 unsupported\r\n"], []],
+        [Encryption::StartTls, ['posttls_ehlo_reply' => "502 unsupported\r\n"],
+            ["EHLO test.example.org\r\n", "STARTTLS\r\n"]],
+    ] as [$mode, $options, $prefix]) {
+        $submission = submitToFixture(
+            ['tls' => true, 'auth' => true, ...$options],
+            encryption: $mode, authenticate: true, host: 'localhost',
+        );
+        expect($submission['error'])->toBeInstanceOf(TransportException::class);
+        expect($submission['result'])->toBeNull();
+        expect($submission['commands'])->toBe([
+            ...$prefix, "EHLO test.example.org\r\n", "HELO test.example.org\r\n",
+        ]);
+        expect($submission['wire'])->toBe('');
+    }
+});

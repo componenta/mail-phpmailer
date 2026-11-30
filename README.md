@@ -93,3 +93,5 @@ Independent SMTP fault tests exercise cancellation at both the initial SASL chal
 Quoted ASCII attachment parameters are checked against the actual escaped wire-line length; if the 76-octet folding budget would be exceeded, the encoder uses RFC 2231 continuations instead. This preserves literal quotation marks without relying on unusually long quoted parameter lines.
 
 The independent MIME oracle checks decoded headerregistry parameter values directly rather than Python's legacy filename convenience accessor, which can normalize literal outer quotes or spaces after parsing. Both Content-Type `name` and Content-Disposition `filename` are verified separately.
+
+EHLO extension keywords are normalized case-insensitively as required by RFC 5321 §4.1.1.1, without altering server greetings or extension parameters. AUTH is attempted only after successful extended SMTP negotiation, never after HELO fallback, even over verified TLS. Servers lacking a supported advertised authentication mechanism fail before MAIL FROM.

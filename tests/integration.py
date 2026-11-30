@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None, password_challenge=b"334 UGFzc3dvcmQ6\r\n"):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None, password_challenge=b"334 UGFzc3dvcmQ6\r\n", mixed_case_extensions=False, posttls_ehlo_reply=None):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -35,6 +35,8 @@ class Server:
         self.auth_mechanism = auth_mechanism
         self.auth_challenge = auth_challenge
         self.password_challenge = password_challenge
+        self.mixed_case_extensions = mixed_case_extensions
+        self.posttls_ehlo_reply = posttls_ehlo_reply
         self.quit_reply = quit_reply
         self.hold_421 = hold_421
         self.starttls_reply = starttls_reply
@@ -70,9 +72,10 @@ class Server:
                 self.commands.append(line)
                 upper = line.upper()
                 if upper.startswith(b"EHLO"):
-                    if self.ehlo_reply is not None:
-                        conn.sendall(self.ehlo_reply)
-                        if not self.ehlo_reply.endswith(b"\r\n"):
+                    reply = self.posttls_ehlo_reply if secure and self.posttls_ehlo_reply is not None else self.ehlo_reply
+                    if reply is not None:
+                        conn.sendall(reply)
+                        if not reply.endswith(b"\r\n"):
                             break
                         continue
                     caps = [b"test.example.org"]
@@ -84,6 +87,13 @@ class Server:
                         caps.append(b"SMTPUTF8")
                         if self.eightbit:
                             caps.append(b"8BITMIME")
+                    if self.mixed_case_extensions:
+                        # Keep greeting and extension parameters intact.
+                        names = {b"STARTTLS": b"startTls", b"AUTH": b"aUtH",
+                                 b"SMTPUTF8": b"smtpUtf8", b"8BITMIME": b"8bitMime"}
+                        for i, cap in enumerate(caps[1:], 1):
+                            keyword, sep, params = cap.partition(b" ")
+                            caps[i] = names.get(keyword, keyword) + sep + params
                     conn.sendall(b"".join(b"250-" + c + b"\r\n" for c in caps[:-1]) + b"250 " + caps[-1] + b"\r\n")
                 elif upper.startswith(b"HELO"):
                     conn.sendall(b"250 hello\r\n")
@@ -455,6 +465,34 @@ class Integration(unittest.TestCase):
             self.assertEqual(set(result["outcomes"].values()), {"accepted"})
             self.assertIn(b"AUTH CRAM-MD5\r\n", server.commands)
             self.assertIn(b"DATA\r\n", server.commands)
+
+    def test_mixed_case_ehlo_extensions_and_auth_after_helo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = str(pathlib.Path(directory) / "key.pem")
+            cert = str(pathlib.Path(directory) / "cert.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                            "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            server = Server(tls=context, auth=True, utf8=True, mixed_case_extensions=True)
+            result = server.run(encryption="starttls", host="localhost", ca=cert, auth=True, utf8=True)
+            self.assertEqual(set(result["outcomes"].values()), {"accepted"})
+            self.assertIn(b"AUTH PLAIN\r\n", server.commands)
+            self.assertTrue(any(c.startswith(b"MAIL FROM:") and b"SMTPUTF8 BODY=8BITMIME" in c for c in server.commands))
+            for options, mode, prefix in [
+                ({"implicit": True, "ehlo_reply": b"502 unsupported\r\n"}, "implicit", []),
+                ({"posttls_ehlo_reply": b"502 unsupported\r\n"}, "starttls",
+                 [b"EHLO test.example.org\r\n", b"STARTTLS\r\n"]),
+            ]:
+                with self.subTest(mode=mode):
+                    server = Server(tls=context, auth=True, **options)
+                    result = server.run(encryption=mode, host="localhost", ca=cert, auth=True)
+                    self.assertTrue(result.get("exception", "").endswith("TransportException"))
+                    self.assertEqual(server.commands, [
+                        *prefix, b"EHLO test.example.org\r\n", b"HELO test.example.org\r\n",
+                    ])
+                    self.assertEqual(server.wire, b"")
 
     def test_tls_authentication_and_certificate_validation(self):
         with tempfile.TemporaryDirectory() as directory:

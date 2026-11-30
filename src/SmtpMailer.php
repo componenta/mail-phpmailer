@@ -66,7 +66,8 @@ final readonly class SmtpMailer implements MailerInterface
             self::greet($smtp, $config->helo);
         }
         if ($config->credentials !== null
-            && !$smtp->authenticate($config->credentials->username, $config->credentials->password())
+            && (!is_string($smtp->getServerExt('EHLO'))
+                || !$smtp->authenticate($config->credentials->username, $config->credentials->password()))
         ) {
             throw new TransportException('SMTP authentication failed.');
         }
