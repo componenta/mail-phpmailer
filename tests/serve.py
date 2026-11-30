@@ -29,7 +29,7 @@ def main():
                 context.maximum_version = version
             options["tls"] = context
 
-        for name in ["final", "data_reply", "greeting", "ehlo_reply", "quit_reply", "starttls_reply"]:
+        for name in ["final", "data_reply", "greeting", "ehlo_reply", "quit_reply", "starttls_reply", "auth_challenge"]:
             if isinstance(options.get(name), str):
                 options[name] = options[name].encode("utf-8")
         if "replies" in options:

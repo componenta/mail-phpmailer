@@ -615,3 +615,53 @@ test('legacy HELO fallback retains the configured identity and DNS names are not
     expect(fixtureOutcomes($submission))->toHaveCount(3);
     expect($submission['commands'][0])->toBe("EHLO client.example.org\r\n");
 });
+
+
+test('SMTP authenticates through LOGIN and CRAM-MD5 including a challenge beyond 512 octets', function (): void {
+    foreach ([
+        ['auth_mechanism' => 'LOGIN'],
+        ['auth_mechanism' => 'CRAM-MD5'],
+        ['auth_mechanism' => 'CRAM-MD5', 'auth_challenge' => '334 ' . base64_encode('<' . str_repeat('x', 1000) . '@example.org>') . "\r\n"],
+    ] as $options) {
+        $submission = submitToFixture(
+            ['tls' => true, 'auth' => true, ...$options],
+            encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
+        );
+        expect(fixtureOutcomes($submission))->toBe(array_fill_keys(
+            ['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted',
+        ));
+        expect($submission['commands'])->toContain("AUTH " . $options['auth_mechanism'] . "\r\n");
+    }
+});
+
+test('SMTP cancels invalid complete AUTH challenges without sending credentials or mail', function (): void {
+    foreach (['PLAIN', 'LOGIN', 'CRAM-MD5'] as $mechanism) {
+        foreach (["334 YQ==!\r\n", "334 Y Q==\r\n", "334 Y=Q=\r\n", "334\r\n"] as $challenge) {
+            $submission = submitToFixture(
+                ['tls' => true, 'auth' => true, 'auth_mechanism' => $mechanism, 'auth_challenge' => $challenge],
+                encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
+            );
+            expect($submission['error'])->toBeInstanceOf(TransportException::class);
+            expect($submission['result'])->toBeNull();
+            expect($submission['commands'])->toBe([
+                "EHLO test.example.org\r\n", "STARTTLS\r\n", "EHLO test.example.org\r\n",
+                "AUTH $mechanism\r\n", "*\r\n",
+            ]);
+            expect($submission['wire'])->toBe('');
+        }
+    }
+});
+
+test('oversized SASL challenges fail closed without credentials or SMTP transaction', function (): void {
+    $submission = submitToFixture(
+        ['tls' => true, 'auth' => true, 'auth_mechanism' => 'CRAM-MD5',
+            'auth_challenge' => '334 ' . str_repeat('AAAA', 3071) . "\r\n"],
+        encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
+    );
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['result'])->toBeNull();
+    expect($submission['commands'])->toBe([
+        "EHLO test.example.org\r\n", "STARTTLS\r\n", "EHLO test.example.org\r\n", "AUTH CRAM-MD5\r\n",
+    ]);
+    expect($submission['wire'])->toBe('');
+});

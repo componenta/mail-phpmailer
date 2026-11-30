@@ -5,7 +5,7 @@ declare(strict_types=1);
 use Componenta\Mail\PHPMailer\Internal\ReplyReader;
 
 /** Exercise real blocking socket I/O, not a mocked SMTP response parser. */
-function readSocketReply(string $wire): string
+function readSocketReply(string $wire, bool $expectAuthChallenge = false): string
 {
     $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
     if ($pair === false) {
@@ -18,7 +18,7 @@ function readSocketReply(string $wire): string
             throw new RuntimeException('Incomplete test fixture write.');
         }
         stream_socket_shutdown($writer, STREAM_SHUT_WR);
-        return ReplyReader::read($reader, 1, 1);
+        return ReplyReader::read($reader, 1, 1, $expectAuthChallenge);
     } finally {
         fclose($reader);
         fclose($writer);
@@ -269,5 +269,32 @@ test('reader restores the normal socket timeout after a successful response', fu
     } finally {
         fclose($reader);
         fclose($writer);
+    }
+});
+
+
+test('only an expected SASL challenge may exceed the ordinary SMTP response line limit', function (): void {
+    // 12,288 is a local wire-line budget including the reply prefix and CRLF.
+    // 12,280 base64 octets fit; another four would exceed it.
+    $challenge = '334 ' . str_repeat('AAAA', 3070) . "\r\n";
+    expect(strlen($challenge))->toBe(12286);
+    expect(readSocketReply($challenge, true))->toBe($challenge);
+    expect(readSocketReply($challenge))->toBe('');
+    expect(readSocketReply('334 ' . str_repeat('AAAA', 3071) . "\r\n", true))->toBe('');
+    expect(readSocketReply('235 ' . str_repeat('x', 507) . "\r\n", true))->toBe('');
+    expect(readSocketReply("334-first\r\n" . $challenge, true))->toBe('');
+});
+
+test('SASL challenges must contain canonical base64 or an empty challenge', function (): void {
+    foreach (["334 \r\n", "334 YQ==\r\n", "334 YWI=\r\n", "334 YWJj\r\n"] as $reply) {
+        expect(\Componenta\Mail\PHPMailer\Internal\AuthChallenge::isValid($reply))->toBeTrue();
+    }
+    foreach ([
+        "334\r\n", "334 YQ\r\n", "334 Y=Q=\r\n", "334 YQ==!\r\n",
+        "334 YQ== \r\n", "334 Y Q==\r\n", "334 YQ==\t\r\n",
+        "334 YQ==\r\n334 YQ==\r\n", "334- YQ==\r\n334 YQ==\r\n",
+        "235 YQ==\r\n", "334 YQ==", "334 YQ===\r\n",
+    ] as $reply) {
+        expect(\Componenta\Mail\PHPMailer\Internal\AuthChallenge::isValid($reply))->toBeFalse();
     }
 });

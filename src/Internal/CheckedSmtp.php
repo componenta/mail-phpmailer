@@ -16,6 +16,7 @@ use PHPMailer\PHPMailer\SMTP;
 class CheckedSmtp extends SMTP
 {
     private RecipientStatus $dataStatus = RecipientStatus::TemporaryFailure;
+    private bool $expectAuthChallenge = false;
 
     /**
      * @param string $data
@@ -61,8 +62,20 @@ class CheckedSmtp extends SMTP
             $this->dataStatus = RecipientStatus::Unknown;
         }
 
-        $ok = parent::sendCommand($command, $commandstring, $expect);
+        $this->expectAuthChallenge = in_array(334, (array) $expect, true);
+        try {
+            $ok = parent::sendCommand($command, $commandstring, $expect);
+        } finally {
+            $this->expectAuthChallenge = false;
+        }
         $code = $this->replyCode();
+
+        if ($ok && $code === 334 && !AuthChallenge::isValid($this->last_reply)) {
+            // RFC 4954: cancel a complete but invalid SASL challenge.
+            // Never provide credentials or a digest calculated from it.
+            parent::sendCommand('AUTH cancel', '*', 501);
+            return false;
+        }
         $valid = $ok && $code !== null && in_array($code, (array) $expect, true);
 
         if ($command === 'DATA END') {
@@ -186,7 +199,7 @@ class CheckedSmtp extends SMTP
         if (!is_resource($this->smtp_conn)) {
             return '';
         }
-        return ReplyReader::read($this->smtp_conn, $this->Timeout, $this->Timelimit);
+        return ReplyReader::read($this->smtp_conn, $this->Timeout, $this->Timelimit, $this->expectAuthChallenge);
     }
 
     public function replyCode(): ?int

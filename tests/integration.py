@@ -1,4 +1,7 @@
 """Real loopback SMTP integration tests; no external mail service."""
+import base64
+import hashlib
+import hmac
 import email
 import email.policy
 import email.header
@@ -17,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -29,6 +32,8 @@ class Server:
         self.ehlo_reply = ehlo_reply
         self.greeting = greeting
         self.auth_ok = auth_ok
+        self.auth_mechanism = auth_mechanism
+        self.auth_challenge = auth_challenge
         self.quit_reply = quit_reply
         self.hold_421 = hold_421
         self.starttls_reply = starttls_reply
@@ -73,7 +78,7 @@ class Server:
                     if self.tls and not secure:
                         caps.append(b"STARTTLS")
                     if self.auth and secure:
-                        caps.append(b"AUTH PLAIN")
+                        caps.append(b"AUTH " + self.auth_mechanism.encode("ascii"))
                     if self.utf8:
                         caps.append(b"SMTPUTF8")
                         if self.eightbit:
@@ -89,14 +94,44 @@ class Server:
                     conn = self.tls.wrap_socket(conn, server_side=True)
                     stream = conn.makefile("rb")
                     secure = True
-                elif upper == b"AUTH PLAIN\r\n":
-                    conn.sendall(b"334 \r\n")
+                elif upper == b"AUTH " + self.auth_mechanism.encode("ascii") + b"\r\n":
+                    challenge = b"<1234.5678@example.org>"
+                    default_challenge = {
+                        "PLAIN": b"334 \r\n",
+                        "LOGIN": b"334 VXNlcm5hbWU6\r\n",
+                        "CRAM-MD5": b"334 " + base64.b64encode(challenge) + b"\r\n",
+                    }[self.auth_mechanism]
+                    prompt = self.auth_challenge if self.auth_challenge is not None else default_challenge
+                    conn.sendall(prompt)
                     credential = stream.readline()
+                    if not credential:
+                        break
                     self.commands.append(credential)
-                    if self.auth_ok and credential.strip() == b"AHRlc3QtdXNlcgB0ZXN0LXBhc3N3b3Jk":
-                        conn.sendall(b"235 authenticated\r\n")
+                    if credential == b"*\r\n":
+                        conn.sendall(b"501 cancelled\r\n")
+                        continue
+                    if self.auth_mechanism == "LOGIN":
+                        username_ok = credential == base64.b64encode(b"test-user") + b"\r\n"
+                        conn.sendall(b"334 UGFzc3dvcmQ6\r\n")
+                        credential = stream.readline()
+                        if not credential:
+                            break
+                        self.commands.append(credential)
+                        if credential == b"*\r\n":
+                            conn.sendall(b"501 cancelled\r\n")
+                            continue
+                        accepted = username_ok and credential == base64.b64encode(b"test-password") + b"\r\n"
+                    elif self.auth_mechanism == "CRAM-MD5":
+                        try:
+                            challenge = base64.b64decode(prompt[4:-2], validate=True)
+                        except ValueError:
+                            accepted = False
+                        else:
+                            digest = hmac.new(b"test-password", challenge, hashlib.md5).hexdigest().encode("ascii")
+                            accepted = credential == base64.b64encode(b"test-user " + digest) + b"\r\n"
                     else:
-                        conn.sendall(b"535 rejected\r\n")
+                        accepted = credential == base64.b64encode(b"\0test-user\0test-password") + b"\r\n"
+                    conn.sendall(b"235 authenticated\r\n" if self.auth_ok and accepted else b"535 rejected\r\n")
                 elif upper.startswith(b"MAIL FROM:"):
                     reply = self.replies.get("mail", b"250 sender ok\r\n")
                     if reply is None:
