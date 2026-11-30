@@ -43,3 +43,7 @@ composer check
 ```
 
 Pest tests cover configuration and MIME encoding. Python integration tests launch a loopback SMTP server and invoke the real adapter. They use no external SMTP service or real credentials. Certificate tests use a temporary local CA/certificate. The SMTP adapter does not implement a queue, retry policy, or DI integration.
+
+### Quality measurements
+
+Run `composer mutate` with Xdebug coverage enabled, and `composer bench` without Xdebug. Mutation runs include all source classes rather than only covered lines; uncovered mutations are reported. Benchmarks report the median elapsed microseconds per operation over five samples and the largest incremental PHP-managed peak allocation, not RSS or a performance guarantee. The MIME benchmark excludes network delivery; the subprocess SMTP integration suite is not instrumented by Pest's mutation engine. Its fault-injection coverage must be assessed separately.
