@@ -815,3 +815,69 @@ test('asynchronous shutdown following authoritative DATA acceptance does not era
     expect($submission['commands'])->not->toContain("QUIT\r\n");
     expect($submission['wire'])->not->toBe('');
 });
+
+
+/** Keep the actual DATA exchange and inject a fault only after acceptance. */
+final class FailingAfterDataSmtp extends CheckedSmtp
+{
+    public bool $faultTriggered = false;
+
+    public function __construct(private readonly bool $metadataOnly)
+    {
+    }
+
+    public function data(#[\SensitiveParameter] $msg_data)
+    {
+        $accepted = parent::data($msg_data);
+        if ($accepted && !$this->metadataOnly) {
+            $this->faultTriggered = true;
+            throw new RuntimeException('fixture failure after DATA acknowledgement');
+        }
+        return $accepted;
+    }
+
+    public function getLastTransactionID()
+    {
+        if ($this->metadataOnly) {
+            $this->faultTriggered = true;
+            throw new RuntimeException('fixture failure extracting transaction identifier');
+        }
+        return parent::getLastTransactionID();
+    }
+}
+
+test('post-acceptance processing failures preserve authoritative and prior rejected outcomes', function (): void {
+    foreach ([false, true] as $metadataOnly) {
+        $submission = submitToFixture(
+            ['replies' => ['cc@example.org' => "550 denied\r\n"]],
+            submit: static function (int $port, Message $message, Envelope $envelope) use ($metadataOnly): SendResult {
+                $smtp = new FailingAfterDataSmtp($metadataOnly);
+                $smtp->setTimeout(1);
+                $smtp->Timelimit = 1;
+                try {
+                    if (!$smtp->connect('127.0.0.1', $port, 1) || !$smtp->hello('test.example.org')) {
+                        throw new RuntimeException('Cannot establish fixture SMTP session.');
+                    }
+                    return SmtpTransaction::submit($smtp, $envelope, (new MimeEncoder())->encode($message, $envelope));
+                } finally {
+                    $smtp->close();
+                    if (!$smtp->faultTriggered) {
+                        throw new RuntimeException('Requested post-acceptance fault was not exercised.');
+                    }
+                }
+            },
+        );
+        expect(fixtureOutcomes($submission))->toBe([
+            'to@example.org' => 'accepted',
+            'cc@example.org' => 'permanent_failure',
+            'hidden@example.org' => 'accepted',
+        ]);
+        expect($submission['result']->transportId)->toBeNull();
+        expect($submission['wire'])->not->toBe('');
+        if ($metadataOnly) {
+            expect($submission['commands'])->toContain("QUIT\r\n");
+        } else {
+            expect($submission['commands'])->not->toContain("QUIT\r\n");
+        }
+    }
+});

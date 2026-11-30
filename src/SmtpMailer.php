@@ -27,20 +27,28 @@ final readonly class SmtpMailer implements MailerInterface
         $smtp->setSMTPUTF8($utf8);
 
         try {
-            $this->connect($smtp);
-            if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {
-                throw new UnsupportedFeatureException('SMTP server must advertise SMTPUTF8 and 8BITMIME.');
-            }
+            $this->prepareSession($smtp, $utf8);
             return SmtpTransaction::submit($smtp, $envelope, $wire);
-        } catch (MailExceptionInterface $e) {
-            throw $e;
-        } catch (\Throwable) {
-            throw new TransportException('SMTP submission failed before DATA.');
         } finally {
             try {
                 $smtp->close();
             } catch (\Throwable) {
             }
+        }
+    }
+
+    /** Only this phase may translate arbitrary failures into pre-handoff exceptions. */
+    private function prepareSession(CheckedSmtp $smtp, bool $utf8): void
+    {
+        try {
+            $this->connect($smtp);
+            if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {
+                throw new UnsupportedFeatureException('SMTP server must advertise SMTPUTF8 and 8BITMIME.');
+            }
+        } catch (MailExceptionInterface $e) {
+            throw $e;
+        } catch (\Throwable) {
+            throw new TransportException('SMTP negotiation failed before DATA.');
         }
     }
 
