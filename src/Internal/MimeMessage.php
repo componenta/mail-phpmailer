@@ -117,9 +117,17 @@ final class MimeMessage extends PHPMailer
     public function headerLine($name, $value): string
     {
         // Use the original subject, not PHPMailer's trimmed Subject property.
-        return $name === 'Subject'
-            ? HeaderWriter::text($name, $this->message->subject)
-            : parent::headerLine($name, $value);
+        if ($name === 'Subject') {
+            return HeaderWriter::text($name, $this->message->subject);
+        }
+        // PHPMailer emits the mandatory RFC 2387 type parameter for nested
+        // related parts but omits it from the top-level inline-only case.
+        if ($this->message_type === 'inline' && $name === 'Content-Type'
+            && $value === self::CONTENT_TYPE_MULTIPART_RELATED . ';'
+        ) {
+            $value .= ' type="' . self::CONTENT_TYPE_TEXT_HTML . '";';
+        }
+        return parent::headerLine($name, $value);
     }
 
     /**

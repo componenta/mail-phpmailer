@@ -102,6 +102,9 @@ test('all body and attachment shapes round trip through an independent MIME deco
                 $tree = ['multipart/mixed', [$tree, ...$ordinaryTypes]];
             }
             expect($decoded['tree'])->toBe($tree);
+            expect($decoded['related'])->toBe($inlineTypes === [] ? [] : [[
+                'declared_type' => 'text/html', 'root_type' => 'text/html', 'start' => null,
+            ]]);
         }
     }
 });

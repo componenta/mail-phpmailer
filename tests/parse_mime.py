@@ -8,11 +8,19 @@ import sys
 message = email.message_from_bytes(sys.stdin.buffer.read(), policy=email.policy.default)
 parts = []
 defects = []
+related = []
 
 def tree(part):
     return [part.get_content_type(), [tree(p) for p in part.iter_parts()]] if part.is_multipart() else part.get_content_type()
 
 for part in message.walk():
+    if part.get_content_type() == "multipart/related":
+        children = list(part.iter_parts())
+        related.append({
+            "declared_type": part.get_param("type"),
+            "root_type": children[0].get_content_type() if children else None,
+            "start": part.get_param("start"),
+        })
     if not part.is_multipart():
         payload = part.get_payload(decode=True)
         if payload is None:
@@ -34,4 +42,4 @@ for part in message.walk():
 headers = {name.lower(): str(value) for name, value in message.items()}
 addresses = {name.lower(): [[a.addr_spec, a.display_name] for a in value.addresses]
              for name, value in message.items() if hasattr(value, "addresses")}
-print(json.dumps({"parts": parts, "headers": headers, "defects": defects, "tree": tree(message), "addresses": addresses}))
+print(json.dumps({"parts": parts, "headers": headers, "defects": defects, "tree": tree(message), "addresses": addresses, "related": related}))
