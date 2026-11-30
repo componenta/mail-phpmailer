@@ -104,7 +104,7 @@ test('real SMTP submission records accepted recipients, transport id and hidden 
         'to@example.org' => 'accepted', 'cc@example.org' => 'accepted', 'hidden@example.org' => 'accepted',
     ])->and($submission['result']->transportId)->toBe('TEST123');
     expect($submission['commands'])->toContain("MAIL FROM:<from@example.org>\r\n", "RCPT TO:<hidden@example.org>\r\n", "DATA\r\n", "QUIT\r\n");
-    expect($submission['wire'])->not->toContain('hidden@example.org', 'Bcc:');
+    expect($submission['wire'])->not->toContain('hidden@example.org')->not->toContain('Bcc:');
 });
 
 test('real SMTP submission preserves per-recipient rejection and aborts when all rejected', function (): void {
@@ -120,6 +120,7 @@ test('real SMTP submission preserves per-recipient rejection and aborts when all
 test('real SMTP DATA outcomes distinguish explicit rejection from lost confirmation', function (): void {
     foreach ([
         [['data_reply' => "451 later\r\n"], 'temporary_failure'],
+        [['data_reply' => "550 rejected before content\r\n"], 'permanent_failure'],
         [['final' => "550 denied\r\n"], 'permanent_failure'],
         [['final' => "450 later\r\n"], 'temporary_failure'],
         [['final' => null], 'unknown'],
@@ -140,7 +141,7 @@ test('real SMTP connection shutdown preserves earlier rejection before DATA', fu
     expect($submission['commands'])->not->toContain("DATA\r\n");
     $submission = submitToFixture(['replies' => ['mail' => "550 denied\r\n"]]);
     expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'permanent_failure'));
-    expect($submission['commands'])->not->toContain("RCPT TO:<to@example.org>\r\n", "DATA\r\n");
+    expect($submission['commands'])->not->toContain("RCPT TO:<to@example.org>\r\n")->not->toContain("DATA\r\n");
 });
 
 test('real SMTP uses explicit reverse path and checks SMTPUTF8 capabilities', function (): void {
@@ -163,13 +164,13 @@ test('real SMTP greeting fallback rejects malformed or temporary replies', funct
     expect($submission['commands'])->toContain("HELO test.example.org\r\n");
     $submission = submitToFixture(['ehlo_reply' => "450 unavailable\r\n"]);
     expect($submission['error'])->toBeInstanceOf(TransportException::class);
-    expect($submission['commands'])->not->toContain("HELO test.example.org\r\n", "MAIL FROM:<from@example.org>\r\n");
+    expect($submission['commands'])->not->toContain("HELO test.example.org\r\n")->not->toContain("MAIL FROM:<from@example.org>\r\n");
 });
 
 test('real SMTP STARTTLS cannot silently downgrade', function (): void {
     $submission = submitToFixture(encryption: Encryption::StartTls);
     expect($submission['error'])->toBeInstanceOf(TransportException::class);
-    expect($submission['commands'])->not->toContain("MAIL FROM:<from@example.org>\r\n", "AUTH PLAIN\r\n");
+    expect($submission['commands'])->not->toContain("MAIL FROM:<from@example.org>\r\n")->not->toContain("AUTH PLAIN\r\n");
 });
 
 test('real SMTP TLS verifies peer and hostname before authentication', function (): void {
@@ -229,7 +230,7 @@ test('SMTP cleanup only sends QUIT after a synchronized response', function (): 
     foreach (["421 closing\r\n", "354 unexpected\r\n", "250 invalid\x1b\r\n", null] as $reply) {
         $submission = submitToFixture(['replies' => ['mail' => $reply], 'hold_421' => true]);
         expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'temporary_failure'));
-        expect($submission['commands'])->not->toContain("QUIT\r\n", "DATA\r\n", "RCPT TO:<to@example.org>\r\n");
+        expect($submission['commands'])->not->toContain("QUIT\r\n")->not->toContain("DATA\r\n")->not->toContain("RCPT TO:<to@example.org>\r\n");
     }
     foreach (["450 later\r\n", "550 denied\r\n", "421 closing\r\n"] as $reply) {
         $submission = submitToFixture(['final' => $reply, 'hold_421' => true]);
@@ -248,7 +249,7 @@ test('RCPT rejection preserves earlier outcomes and stops on service shutdown', 
     expect(fixtureOutcomes($submission))->toBe([
         'to@example.org' => 'permanent_failure', 'cc@example.org' => 'temporary_failure', 'hidden@example.org' => 'temporary_failure',
     ]);
-    expect($submission['commands'])->not->toContain("RCPT TO:<hidden@example.org>\r\n", "DATA\r\n", "QUIT\r\n");
+    expect($submission['commands'])->not->toContain("RCPT TO:<hidden@example.org>\r\n")->not->toContain("DATA\r\n")->not->toContain("QUIT\r\n");
     foreach ([420, 422] as $code) {
         $submission = submitToFixture(['replies' => ['cc@example.org' => "$code later\r\n"]]);
         expect(fixtureOutcomes($submission))->toBe([
@@ -257,7 +258,7 @@ test('RCPT rejection preserves earlier outcomes and stops on service shutdown', 
     }
     $submission = submitToFixture(['replies' => ['cc@example.org' => "354 unexpected\r\n"]]);
     expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'temporary_failure'));
-    expect($submission['commands'])->not->toContain("RCPT TO:<hidden@example.org>\r\n", "DATA\r\n");
+    expect($submission['commands'])->not->toContain("RCPT TO:<hidden@example.org>\r\n")->not->toContain("DATA\r\n");
     $submission = submitToFixture(['replies' => array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], "550 denied\r\n")]);
     expect(fixtureOutcomes($submission))->toHaveCount(3);
     expect($submission['commands'])->toContain("QUIT\r\n");
@@ -296,7 +297,7 @@ test('STARTTLS refusal prevents authentication and TLS 1.2 and 1.3 are supported
     );
     expect($submission['error'])->toBeInstanceOf(TransportException::class);
     expect($submission['commands'])->toContain("STARTTLS\r\n")
-        ->not->toContain("AUTH PLAIN\r\n", "MAIL FROM:<from@example.org>\r\n");
+        ->not->toContain("AUTH PLAIN\r\n")->not->toContain("MAIL FROM:<from@example.org>\r\n");
     foreach (['1.2', '1.3'] as $version) {
         foreach ([Encryption::StartTls, Encryption::ImplicitTls] as $mode) {
             $submission = submitToFixture(
@@ -357,7 +358,7 @@ test('SMTP write exception before any recipient decision is a sanitized pre-hand
         $submission = submissionWithWriteFault($command);
         expect($submission['error'])->toBeInstanceOf(TransportException::class);
         expect($submission['error']->getMessage())->not->toContain('simulated transport write failure');
-        expect($submission['commands'])->not->toContain("DATA\r\n", "QUIT\r\n");
+        expect($submission['commands'])->not->toContain("DATA\r\n")->not->toContain("QUIT\r\n");
         expect($submission['wire'])->toBe('');
     }
 });
@@ -367,14 +368,14 @@ test('SMTP write exceptions after recipient decisions preserve the exact known o
     expect(fixtureOutcomes($submission))->toBe([
         'to@example.org' => 'permanent_failure', 'cc@example.org' => 'temporary_failure', 'hidden@example.org' => 'temporary_failure',
     ]);
-    expect($submission['commands'])->not->toContain("DATA\r\n", "QUIT\r\n");
+    expect($submission['commands'])->not->toContain("DATA\r\n")->not->toContain("QUIT\r\n");
     $submission = submissionWithWriteFault('RCPT TO:<cc@example.org>');
     expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'temporary_failure'));
     $submission = submissionWithWriteFault('RCPT TO:<hidden@example.org>', ['replies' => ['cc@example.org' => "550 denied\r\n"]]);
     expect(fixtureOutcomes($submission))->toBe([
         'to@example.org' => 'temporary_failure', 'cc@example.org' => 'permanent_failure', 'hidden@example.org' => 'temporary_failure',
     ]);
-    expect($submission['commands'])->not->toContain("DATA\r\n", "QUIT\r\n");
+    expect($submission['commands'])->not->toContain("DATA\r\n")->not->toContain("QUIT\r\n");
 });
 
 test('SMTP write exceptions distinguish failures before and during the DATA terminator', function (): void {
@@ -397,5 +398,48 @@ test('MAIL FROM temporary replies adjacent to service-shutdown code still permit
         $submission = submitToFixture(['replies' => ['mail' => "$code retry\r\n"]]);
         expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'temporary_failure'));
         expect($submission['commands'])->toContain("QUIT\r\n");
+    }
+});
+
+
+test('a permanent DATA prompt rejection preserves prior RCPT outcomes and does not submit content', function (): void {
+    $submission = submitToFixture([
+        'replies' => ['cc@example.org' => "450 later\r\n"],
+        'data_reply' => "554 transaction failed\r\n",
+    ]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'permanent_failure',
+        'cc@example.org' => 'temporary_failure',
+        'hidden@example.org' => 'permanent_failure',
+    ]);
+    expect($submission['wire'])->toBe('');
+    expect($submission['commands'])->toContain("DATA\r\n")->toContain("QUIT\r\n");
+});
+
+test('a service shutdown at DATA prompt is retryable and must not trigger a cleanup command', function (): void {
+    $submission = submitToFixture([
+        'replies' => ['hidden@example.org' => "550 denied\r\n"],
+        'data_reply' => "421 closing\r\n",
+        'hold_421' => true,
+    ]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'temporary_failure',
+        'cc@example.org' => 'temporary_failure',
+        'hidden@example.org' => 'permanent_failure',
+    ]);
+    expect($submission['wire'])->toBe('');
+    expect($submission['commands'])->toContain("DATA\r\n")->not->toContain("QUIT\r\n");
+});
+
+test('SMTPUTF8 capability failure stops before MAIL FROM even with a valid TLS session', function (): void {
+    $message = new Message(new Address('from@example.org'), 'Test', Body::plain('x'), [new Address('é@example.org')]);
+    $submission = submitToFixture(['tls' => true, 'utf8' => false], $message,
+        encryption: Encryption::StartTls, host: 'localhost');
+    expect($submission['error'])->toBeInstanceOf(UnsupportedFeatureException::class);
+    expect($submission['result'])->toBeNull();
+    expect($submission['wire'])->toBe('');
+    foreach ($submission['commands'] as $command) {
+        expect(str_starts_with($command, 'MAIL FROM:'))->toBeFalse();
+        expect(str_starts_with($command, 'RCPT TO:'))->toBeFalse();
     }
 });

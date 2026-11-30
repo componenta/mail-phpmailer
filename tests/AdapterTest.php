@@ -53,7 +53,7 @@ test('MIME encoding preserves duplicate attachments, explicit alternatives and s
     );
     $wire = (new MimeEncoder())->encode($message, $message->envelope());
     expect($wire)->toContain('Sender: "Agent" <agent@example.org>', 'multipart/alternative', 'multipart/related', 'Content-ID: <a@example.org>', "x-test: trace")
-        ->not->toContain('secret@example.org', 'Bcc:')
+        ->not->toContain('secret@example.org')->not->toContain('Bcc:')
         ->and(substr_count($wire, "filename*=UTF-8''r%C3%A9sum%C3%A9.txt"))->toBe(2);
 });
 
@@ -73,7 +73,7 @@ test('SMTPUTF8 MIME keeps addresses intact and quotes names via encoded words', 
     $message = new Message(new Address('é@example.org', 'Å, B'), 'Привет', Body::plain('0'), [new Address('user@example.org')]);
     $wire = (new MimeEncoder())->encode($message, new Envelope(null, [new Address('ü@example.org')]));
     expect($wire)->toContain('<é@example.org>', '=?UTF-8?B?', 'MA==')
-        ->not->toContain('ü@example.org', "From: Å, B");
+        ->not->toContain('ü@example.org')->not->toContain("From: Å, B");
 });
 
 test('RFC 2047 words and lines stay within limits and literal encoded words remain literal', function (): void {
@@ -238,4 +238,28 @@ test('structured header values are preserved at the SMTP line limit and refused 
             headers: new Headers(['List-Help' => $invalid]));
         expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
     }
+});
+
+
+test('header writer returns complete independent header lines and enforces SMTP octet limits', function (): void {
+    // Test the internal formatter boundary, not merely the secondary wire
+    // validator: concatenated headers must never consume their neighbour.
+    $name = 'list-help';
+    $value = '<https://example.org/' . str_repeat('a', 998 - strlen($name) - 2 - strlen('<https://example.org/>')) . '>';
+    expect(strlen($name . ': ' . $value))->toBe(998);
+    $header = \Componenta\Mail\PHPMailer\Internal\HeaderWriter::supplemental($name, $value);
+    expect($header)->toBe($name . ': ' . $value . "\r\n");
+    foreach ([$value . 'x', $value . 'xxxx'] as $tooLong) {
+        expect(fn () => \Componenta\Mail\PHPMailer\Internal\HeaderWriter::supplemental($name, $tooLong))
+            ->toThrow(UnsupportedFeatureException::class);
+    }
+    expect(\Componenta\Mail\PHPMailer\Internal\HeaderWriter::supplemental('references', '<id@example.org>'))
+        ->toBe("references: <id@example.org>\r\n");
+});
+
+test('internal MIME mailbox validation rejects malformed addresses using the core policy', function (): void {
+    foreach (['not-an-address', 'a@', 'a..b@example.org', "a@example.org\r\nBcc: x", 'a@EXAMPLE.org'] as $invalid) {
+        expect(\Componenta\Mail\PHPMailer\Internal\MimeMessage::validateAddress($invalid))->toBeFalse();
+    }
+    expect(\Componenta\Mail\PHPMailer\Internal\MimeMessage::validateAddress('é@example.org'))->toBeTrue();
 });
