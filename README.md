@@ -79,3 +79,5 @@ The benchmark also measures validated SMTP reply reading over an already-connect
 A single internal TLS policy supplies the explicit peer/hostname verification options and TLS 1.2/1.3 protocol mask to both implicit TLS and STARTTLS. STARTTLS also rejects unread plaintext buffered beyond the final 220 response; no pre-TLS response bytes may be reused after upgrading the socket. Rejection of STARTTLS is tested against the complete command transcript, not just absence of authentication.
 
 CI additionally requires at least 90% of all generated mutations to be reported as `tested`. Timeouts, uncovered and surviving mutations remain in the denominator and cannot inflate this stricter result. The independent summary checker fails closed on malformed or missing reports.
+
+A real multi-session regression uses the same `SmtpMailer` for an ambiguous SMTPUTF8 submission, a temporary sender refusal and a successful ordinary submission. It checks that capabilities, envelope recipients, transport identifiers, message headers and outcomes cannot leak across calls.

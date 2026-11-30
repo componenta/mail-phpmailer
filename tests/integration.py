@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n"):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -35,10 +35,12 @@ class Server:
         self.commands = []
         self.wire = b""
         self.errors = []
-        self.sock = socket.socket()
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(1)
-        self.sock.settimeout(5)
+        self.owns_listener = listener is None
+        self.sock = listener if listener is not None else socket.socket()
+        if self.owns_listener:
+            self.sock.bind(("127.0.0.1", 0))
+            self.sock.listen(1)
+            self.sock.settimeout(5)
         self.port = self.sock.getsockname()[1]
         self.thread = threading.Thread(target=self.serve, daemon=True)
 
@@ -150,7 +152,8 @@ class Server:
         finally:
             if conn is not None:
                 conn.close()
-            self.sock.close()
+            if self.owns_listener:
+                self.sock.close()
 
     def run(self, **kwargs):
         self.thread.start()
