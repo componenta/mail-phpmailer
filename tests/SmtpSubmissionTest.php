@@ -1,0 +1,201 @@
+<?php
+
+declare(strict_types=1);
+
+use Componenta\Mail\{Address, Body, Envelope, Message, RecipientStatus, SendResult};
+use Componenta\Mail\Exception\{TransportException, UnsupportedFeatureException};
+use Componenta\Mail\PHPMailer\{Encryption, SmtpConfig, SmtpCredentials, SmtpMailer};
+
+/**
+ * Execute the real adapter inside the Pest process so its network code is
+ * covered and mutated. Only the loopback server is a subprocess.
+ *
+ * @return array{result: ?SendResult, error: ?Throwable, commands: list<string>, wire: string}
+ */
+function submitToFixture(
+    array $options = [],
+    ?Message $message = null,
+    ?Envelope $envelope = null,
+    Encryption $encryption = Encryption::None,
+    bool $authenticate = false,
+    bool $trust = true,
+    string $host = '127.0.0.1',
+): array {
+    $process = proc_open(
+        ['python3', __DIR__ . '/serve.py', json_encode($options === [] ? new stdClass() : $options, JSON_THROW_ON_ERROR)],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes,
+        __DIR__,
+    );
+    if (!is_resource($process)) {
+        throw new RuntimeException('Cannot start SMTP fixture.');
+    }
+    fclose($pipes[0]);
+    try {
+        stream_set_timeout($pipes[1], 10);
+        stream_set_timeout($pipes[2], 10);
+        $ready = fgets($pipes[1]);
+        if ($ready === false) {
+            throw new RuntimeException('SMTP fixture did not start.');
+        }
+        $config = json_decode($ready, true, flags: JSON_THROW_ON_ERROR);
+        $result = null;
+        $error = null;
+        try {
+            $mailer = new SmtpMailer(new SmtpConfig(
+                host: $host,
+                encryption: $encryption,
+                port: $config['port'],
+                credentials: $authenticate ? new SmtpCredentials('test-user', 'test-password') : null,
+                timeout: 1,
+                helo: 'test.example.org',
+                caFile: $trust ? $config['ca'] : null,
+            ));
+            $message ??= new Message(
+                new Address('from@example.org'),
+                'Test',
+                Body::plain('Hello'),
+                [new Address('to@example.org')],
+                cc: [new Address('cc@example.org')],
+                bcc: [new Address('hidden@example.org')],
+            );
+            $result = $mailer->send($message, $envelope);
+        } catch (Throwable $e) {
+            $error = $e;
+        }
+        $line = fgets($pipes[1]);
+        if ($line === false) {
+            throw new RuntimeException('SMTP fixture did not report its transcript.');
+        }
+        $report = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+        if ($report['errors'] !== []) {
+            throw new RuntimeException('SMTP fixture failed: ' . implode(', ', $report['errors']));
+        }
+        $wire = base64_decode($report['wire'], true);
+        if ($wire === false) {
+            throw new RuntimeException('SMTP fixture emitted invalid base64.');
+        }
+        return ['result' => $result, 'error' => $error, 'commands' => $report['commands'], 'wire' => $wire];
+    } finally {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_terminate($process);
+        proc_close($process);
+    }
+}
+
+/** @return array<string, string> */
+function fixtureOutcomes(array $submission): array
+{
+    expect($submission['error'])->toBeNull();
+    expect($submission['result'])->toBeInstanceOf(SendResult::class);
+    $outcomes = [];
+    foreach ($submission['result']->recipients as $r) {
+        $outcomes[$r->recipient->email] = $r->status->value;
+    }
+    return $outcomes;
+}
+
+test('real SMTP submission records accepted recipients, transport id and hidden headers', function (): void {
+    $submission = submitToFixture();
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'accepted', 'cc@example.org' => 'accepted', 'hidden@example.org' => 'accepted',
+    ])->and($submission['result']->transportId)->toBe('TEST123');
+    expect($submission['commands'])->toContain("MAIL FROM:<from@example.org>\r\n", "RCPT TO:<hidden@example.org>\r\n", "DATA\r\n", "QUIT\r\n");
+    expect($submission['wire'])->not->toContain('hidden@example.org', 'Bcc:');
+});
+
+test('real SMTP submission preserves per-recipient rejection and aborts when all rejected', function (): void {
+    $submission = submitToFixture(['replies' => ['cc@example.org' => "450 later\r\n", 'hidden@example.org' => "550 denied\r\n"]]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'accepted', 'cc@example.org' => 'temporary_failure', 'hidden@example.org' => 'permanent_failure',
+    ]);
+    $submission = submitToFixture(['replies' => array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], "550 denied\r\n")]);
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'permanent_failure'));
+    expect($submission['commands'])->not->toContain("DATA\r\n");
+});
+
+test('real SMTP DATA outcomes distinguish explicit rejection from lost confirmation', function (): void {
+    foreach ([
+        [['data_reply' => "451 later\r\n"], 'temporary_failure'],
+        [['final' => "550 denied\r\n"], 'permanent_failure'],
+        [['final' => "450 later\r\n"], 'temporary_failure'],
+        [['final' => null], 'unknown'],
+        [['final' => '250'], 'unknown'],
+        [['data_reply' => null], 'temporary_failure'],
+    ] as [$options, $status]) {
+        $submission = submitToFixture($options);
+        expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], $status));
+        expect($submission['result']->transportId)->toBeNull();
+    }
+});
+
+test('real SMTP connection shutdown preserves earlier rejection before DATA', function (): void {
+    $submission = submitToFixture(['replies' => ['to@example.org' => "550 denied\r\n", 'cc@example.org' => "421 closing\r\n"]]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'permanent_failure', 'cc@example.org' => 'temporary_failure', 'hidden@example.org' => 'temporary_failure',
+    ]);
+    expect($submission['commands'])->not->toContain("DATA\r\n");
+    $submission = submitToFixture(['replies' => ['mail' => "550 denied\r\n"]]);
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'permanent_failure'));
+    expect($submission['commands'])->not->toContain("RCPT TO:<to@example.org>\r\n", "DATA\r\n");
+});
+
+test('real SMTP uses explicit reverse path and checks SMTPUTF8 capabilities', function (): void {
+    $message = new Message(new Address('from@example.org'), 'Test', Body::plain('x'), [new Address('visible@example.org')]);
+    $envelope = new Envelope(null, [new Address('ü@example.org')]);
+    $submission = submitToFixture([], $message, $envelope);
+    expect($submission['error'])->toBeInstanceOf(UnsupportedFeatureException::class);
+    expect($submission['commands'])->not->toContain("MAIL FROM:<> SMTPUTF8 BODY=8BITMIME\r\n");
+    $submission = submitToFixture(['utf8' => true, 'eightbit' => false], $message, $envelope);
+    expect($submission['error'])->toBeInstanceOf(UnsupportedFeatureException::class);
+    $submission = submitToFixture(['utf8' => true], $message, $envelope);
+    expect(fixtureOutcomes($submission))->toBe(['ü@example.org' => 'accepted']);
+    expect($submission['commands'])->toContain("MAIL FROM:<> SMTPUTF8 BODY=8BITMIME\r\n", "RCPT TO:<ü@example.org>\r\n");
+    expect($submission['wire'])->toContain("To: visible@example.org\r\n")->not->toContain('ü@example.org');
+});
+
+test('real SMTP greeting fallback rejects malformed or temporary replies', function (): void {
+    $submission = submitToFixture(['ehlo_reply' => "502 not implemented\r\n"]);
+    expect(fixtureOutcomes($submission))->toHaveCount(3);
+    expect($submission['commands'])->toContain("HELO test.example.org\r\n");
+    $submission = submitToFixture(['ehlo_reply' => "450 unavailable\r\n"]);
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['commands'])->not->toContain("HELO test.example.org\r\n", "MAIL FROM:<from@example.org>\r\n");
+});
+
+test('real SMTP STARTTLS cannot silently downgrade', function (): void {
+    $submission = submitToFixture(encryption: Encryption::StartTls);
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['commands'])->not->toContain("MAIL FROM:<from@example.org>\r\n", "AUTH PLAIN\r\n");
+});
+
+test('real SMTP TLS verifies peer and hostname before authentication', function (): void {
+    $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true, host: 'localhost');
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted'));
+    expect($submission['commands'])->toContain("STARTTLS\r\n", "AUTH PLAIN\r\n");
+    $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true, trust: false, host: 'localhost');
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['commands'])->not->toContain("AUTH PLAIN\r\n");
+    $submission = submitToFixture(['tls' => true, 'auth' => true], encryption: Encryption::StartTls, authenticate: true);
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['commands'])->not->toContain("AUTH PLAIN\r\n");
+});
+
+test('real SMTP implicit TLS and rejected credentials', function (): void {
+    $submission = submitToFixture(['tls' => true, 'auth' => true, 'implicit' => true], encryption: Encryption::ImplicitTls, authenticate: true, host: 'localhost');
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted'));
+    expect($submission['commands'])->not->toContain("STARTTLS\r\n")->and($submission['commands'])->toContain("AUTH PLAIN\r\n");
+    $submission = submitToFixture(['tls' => true, 'auth' => true, 'auth_ok' => false], encryption: Encryption::StartTls, authenticate: true, host: 'localhost');
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['commands'])->toContain("AUTH PLAIN\r\n")->and($submission['commands'])->not->toContain("MAIL FROM:<from@example.org>\r\n");
+});
+
+test('real SMTP final acceptance is not lost due to cleanup or malformed transaction id', function (): void {
+    $submission = submitToFixture(['quit_reply' => null]);
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted'));
+    expect($submission['result']->transportId)->toBe('TEST123');
+    $submission = submitToFixture(['final' => "250 OK id=invalid id\r\n"]);
+    expect(fixtureOutcomes($submission))->toHaveCount(3);
+    expect($submission['result']->transportId)->toBeNull();
+});
