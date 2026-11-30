@@ -41,8 +41,9 @@ final readonly class SmtpMailer implements MailerInterface
 
             if (!$smtp->mail($envelope->sender->email ?? '')) {
                 $code = $smtp->replyCode();
-                $safeQuit = $code !== null && $code !== 421;
-                return SendResult::uniform($envelope, Reply::rejection($code) ?? RecipientStatus::TemporaryFailure);
+                $rejection = Reply::rejection($code);
+                $safeQuit = $rejection !== null && $code !== 421;
+                return SendResult::uniform($envelope, $rejection ?? RecipientStatus::TemporaryFailure);
             }
 
             foreach ($envelope->recipients as $recipient) {

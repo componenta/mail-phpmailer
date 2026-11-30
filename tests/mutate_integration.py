@@ -24,7 +24,7 @@ MUTANTS = [
     ("forget_rcpt_rejection", SMTP, "$statuses[$recipient->email] = $rejection;", "$statuses[$recipient->email] = RecipientStatus::Accepted;", "test_partial_recipients"),
     ("overwrite_prior_rejection_on_shutdown", SMTP, "return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);", "return self::result($envelope, [], RecipientStatus::TemporaryFailure);", "test_forwarded_recipient_and_prior_rejection_on_session_shutdown", 0),
     ("send_data_with_no_recipients", SMTP, "if ($pending === []) {", "if (false) {", "test_all_rejected_does_not_send_data"),
-    ("accept_rejected_mail_from", SMTP, "Reply::rejection($code) ?? RecipientStatus::TemporaryFailure", "RecipientStatus::Accepted", "test_mail_from_and_data_rejections"),
+    ("accept_rejected_mail_from", SMTP, "$rejection ?? RecipientStatus::TemporaryFailure", "RecipientStatus::Accepted", "test_mail_from_and_data_rejections"),
     ("drop_transport_id", SMTP, "$transportId = $id;", "$transportId = null;", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
     ("allow_malformed_transaction_id", SMTP, "is_string($id) && preg_match('/\\A[\\x21-\\x7e]{1,256}\\z/D', $id) === 1", "is_string($id)", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
     ("mark_missing_final_reply_retryable", CHECKED, "(Reply::rejection($code) ?? RecipientStatus::Unknown)", "(Reply::rejection($code) ?? RecipientStatus::TemporaryFailure)", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),

@@ -19,7 +19,7 @@ final class Reply
         $last = count($lines) - 1;
         $code = null;
         foreach ($lines as $i => $line) {
-            if (preg_match('/\A([2-5][0-9]{2})([- ]?)([^\r\n]*)\z/D', $line, $m) !== 1) {
+            if (preg_match('/\A([2-5][0-9]{2})([- ]?)([^\x00-\x08\x0a-\x1f\x7f]*)\z/D', $line, $m) !== 1) {
                 return null;
             }
             $current = (int) $m[1];

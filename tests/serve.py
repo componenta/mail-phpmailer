@@ -14,6 +14,7 @@ def main():
     options = json.loads(sys.argv[1])
     with tempfile.TemporaryDirectory(prefix="mail-pest-tls-") as directory:
         cert = None
+        tls_version = options.pop("tls_version", None)
         if options.pop("tls", False):
             key = str(pathlib.Path(directory) / "key.pem")
             cert = str(pathlib.Path(directory) / "cert.pem")
@@ -22,9 +23,13 @@ def main():
                             "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(cert, key)
+            if tls_version is not None:
+                version = {"1.2": ssl.TLSVersion.TLSv1_2, "1.3": ssl.TLSVersion.TLSv1_3}[tls_version]
+                context.minimum_version = version
+                context.maximum_version = version
             options["tls"] = context
 
-        for name in ["final", "data_reply", "greeting", "ehlo_reply", "quit_reply"]:
+        for name in ["final", "data_reply", "greeting", "ehlo_reply", "quit_reply", "starttls_reply"]:
             if isinstance(options.get(name), str):
                 options[name] = options[name].encode("utf-8")
         if "replies" in options:

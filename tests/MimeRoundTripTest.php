@@ -66,11 +66,11 @@ test('all body and attachment shapes round trip through an independent MIME deco
 
             $expected = [];
             if ($body->text !== null) {
-                $expected[] = ['type' => 'text/plain', 'disposition' => null, 'filename' => null, 'cid' => null,
+                $expected[] = ['type' => 'text/plain', 'disposition' => null, 'filename' => null, 'name' => null, 'cid' => null,
                     'content' => base64_encode(str_replace(["\r\n", "\r", "\n"], ["\n", "\n", "\r\n"], $body->text))];
             }
             if ($body->html !== null) {
-                $expected[] = ['type' => 'text/html', 'disposition' => null, 'filename' => null, 'cid' => null,
+                $expected[] = ['type' => 'text/html', 'disposition' => null, 'filename' => null, 'name' => null, 'cid' => null,
                     'content' => base64_encode($body->html)];
             }
             // MIME nests inline attachments adjacent to HTML before ordinary attachments.
@@ -80,11 +80,92 @@ test('all body and attachment shapes round trip through an independent MIME deco
                         continue;
                     }
                     $expected[] = ['type' => $attachment->mediaType, 'disposition' => $inlinePart ? 'inline' : 'attachment',
-                        'filename' => $attachment->filename, 'cid' => $attachment->contentId === null ? null : '<' . $attachment->contentId . '>',
+                        'filename' => $attachment->filename, 'name' => $attachment->filename, 'cid' => $attachment->contentId === null ? null : '<' . $attachment->contentId . '>',
                         'content' => base64_encode($attachment->content)];
                 }
             }
             expect($decoded['parts'])->toBe($expected);
+            $inlineTypes = [];
+            $ordinaryTypes = [];
+            foreach ($attachments as $attachment) {
+                if ($attachment->isInline()) {
+                    $inlineTypes[] = $attachment->mediaType;
+                } else {
+                    $ordinaryTypes[] = $attachment->mediaType;
+                }
+            }
+            $html = $inlineTypes === [] ? 'text/html' : ['multipart/related', ['text/html', ...$inlineTypes]];
+            $tree = $body->html === null
+                ? 'text/plain'
+                : ($body->text === null ? $html : ['multipart/alternative', ['text/plain', $html]]);
+            if ($ordinaryTypes !== []) {
+                $tree = ['multipart/mixed', [$tree, ...$ordinaryTypes]];
+            }
+            expect($decoded['tree'])->toBe($tree);
         }
     }
+});
+
+
+test('empty headers, blind-only recipients, and structured versus unstructured header syntax', function (): void {
+    $message = new Message(
+        new Address('from@example.org', 'Short, "Quoted"'), '', Body::plain(''),
+        bcc: [new Address('hidden@example.org')],
+        headers: new Headers(['X-Empty' => '', 'Comments' => 'Примечание', 'Keywords' => 'one, two']),
+    );
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    $decoded = parseWire($wire);
+    expect($decoded['headers']['subject'])->toBe('')
+        ->and($decoded['headers']['x-empty'])->toBe('')
+        ->and($decoded['headers']['comments'])->toBe('Примечание')
+        ->and($decoded['headers']['keywords'])->toBe('one, two')
+        ->and($decoded['headers']['to'])->toBe('undisclosed-recipients:;');
+    expect(array_key_exists('bcc', $decoded['headers']))->toBeFalse();
+    expect(array_key_exists('sender', $decoded['headers']))->toBeFalse();
+    expect($wire)->not->toContain('hidden@example.org');
+    expect($decoded['tree'])->toBe('text/plain');
+});
+
+test('attachment filename parameters round trip including short Unicode, quoted ASCII and continuations', function (): void {
+    $files = [
+        new Attachment('é.txt', ''),
+        new Attachment(str_repeat('x', 60), 'a'),
+        new Attachment(str_repeat('x', 61), 'b'),
+        new Attachment('a "quoted".bin', "\0\xff"),
+        new Attachment(str_repeat('é', 7) . ' %.txt', 'c'),
+        new Attachment(str_repeat('é', 22) . '.bin', 'd'),
+    ];
+    $message = new Message(new Address('from@example.org'), 'x', Body::plain('body'), [new Address('to@example.org')], attachments: $files);
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    $decoded = parseWire($wire);
+    expect($decoded['defects'])->toBe([]);
+    expect($decoded['parts'])->toHaveCount(count($files) + 1);
+    foreach ($files as $index => $attachment) {
+        $part = $decoded['parts'][$index + 1];
+        expect($part['filename'])->toBe($attachment->filename)
+            ->and($part['name'])->toBe($attachment->filename)
+            ->and($part['content'])->toBe(base64_encode($attachment->content));
+    }
+    // SMTP's hard line limit is not a suitable line length for a MIME parameter.
+    // Encoded parameters must use continuations instead of arbitrarily long values.
+    foreach (explode("\r\n", $wire) as $line) {
+        if (preg_match('/^ (?:filename|name)\*/', $line) === 1) {
+            expect(strlen($line))->toBeLessThanOrEqual(76);
+        }
+    }
+});
+
+test('address list syntax survives folding and escapes quoted display names', function (): void {
+    $recipients = [
+        new Address('first@example.org', 'Name, "Quoted"'),
+        new Address('second@example.org', str_repeat('A', 32)),
+        new Address('third@example.org', str_repeat('B', 33)),
+        new Address('fourth@example.org', 'Å'),
+    ];
+    $message = new Message(new Address('from@example.org'), 'x', Body::plain('body'), $recipients);
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    $decoded = parseWire($wire);
+    expect($decoded['addresses']['to'])->toBe(array_map(
+        static fn(Address $address): array => [$address->email, $address->name], $recipients,
+    ));
 });

@@ -164,3 +164,31 @@ test('SMTP reply families include exact first and last codes', function (): void
         expect(Reply::rejection($code))->toBe(RecipientStatus::PermanentFailure);
     }
 });
+
+
+test('SMTP reply parsing rejects control characters and malformed intermediate lines', function (): void {
+    foreach ([
+        "250 ok\0\r\n", "250 bad\x1b\r\n", "250 bad\x7f\r\n",
+        "250-continue\r\ninvalid\r\n", "250-continue\r\n250done\r\n",
+        "250 ok\r\n250 unsolicited\r\n", "600 invalid\r\n",
+        "250-\r\n250-bad\r\n", "250 ok\r\r\n",
+    ] as $bad) {
+        expect(Reply::code($bad))->toBeNull();
+    }
+    expect(Reply::code("250\tbad\r\n"))->toBeNull();
+    expect(Reply::code("250 OK\ttext\r\n"))->toBe(250);
+    expect(Reply::code("250 OK – принято\r\n"))->toBe(250);
+});
+
+test('MIME refuses unsupported encapsulated types and overlong field names before submission', function (): void {
+    $from = new Address('from@example.org');
+    $to = [new Address('to@example.org')];
+    $encoder = new MimeEncoder();
+    $message = new Message($from, 'subject', Body::plain('body'), $to,
+        attachments: [new Attachment('nested.mime', 'opaque data', 'multipart/mixed')]);
+    expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
+
+    $message = new Message($from, 'subject', Body::plain('body'), $to,
+        headers: new Headers(['X-' . str_repeat('a', 997) => 'data']));
+    expect(fn () => $encoder->encode($message, $message->envelope()))->toThrow(UnsupportedFeatureException::class);
+});

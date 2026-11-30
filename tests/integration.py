@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n"):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n"):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -30,6 +30,8 @@ class Server:
         self.greeting = greeting
         self.auth_ok = auth_ok
         self.quit_reply = quit_reply
+        self.hold_421 = hold_421
+        self.starttls_reply = starttls_reply
         self.commands = []
         self.wire = b""
         self.errors = []
@@ -78,7 +80,9 @@ class Server:
                 elif upper.startswith(b"HELO"):
                     conn.sendall(b"250 hello\r\n")
                 elif upper == b"STARTTLS\r\n":
-                    conn.sendall(b"220 ready\r\n")
+                    conn.sendall(self.starttls_reply)
+                    if not self.starttls_reply.startswith(b"220"):
+                        continue
                     stream.close()
                     conn = self.tls.wrap_socket(conn, server_side=True)
                     stream = conn.makefile("rb")
@@ -92,14 +96,19 @@ class Server:
                     else:
                         conn.sendall(b"535 rejected\r\n")
                 elif upper.startswith(b"MAIL FROM:"):
-                    conn.sendall(self.replies.get("mail", b"250 sender ok\r\n"))
+                    reply = self.replies.get("mail", b"250 sender ok\r\n")
+                    if reply is None:
+                        break
+                    conn.sendall(reply)
+                    if reply.startswith(b"421") and not self.hold_421:
+                        break
                 elif upper.startswith(b"RCPT TO:"):
                     address = line.split(b"<", 1)[1].split(b">", 1)[0].decode()
                     reply = self.replies.get(address, b"250 recipient ok\r\n")
                     if reply is None:
                         break
                     conn.sendall(reply)
-                    if reply.startswith(b"421"):
+                    if reply.startswith(b"421") and not self.hold_421:
                         break
                 elif upper == b"DATA\r\n":
                     if self.data_reply is None:

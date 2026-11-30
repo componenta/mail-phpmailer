@@ -51,3 +51,5 @@ Run `composer mutate` with Xdebug coverage enabled, and `composer bench` without
 `composer mutate:integration` runs a baseline SMTP integration suite and targeted semantic mutations in an isolated temporary copy of source, tests and dependencies. It requires every listed mutant to be detected by a real SMTP regression test; infrastructure errors and syntax failures are not counted as kills. This targeted score is distinct from the general Pest mutation score.
 
 Pest network and MIME round-trip tests require Python 3, loopback sockets and the OpenSSL CLI in development. They use no external mail service or real credentials.
+
+SMTP sessions close without QUIT when the command sequence can no longer be trusted; complete ordinary rejections and final acceptance allow a graceful QUIT. Replies containing prohibited control bytes are not treated as reliable submission evidence. The MIME renderer does not construct PHPMailer's transport recipient index.

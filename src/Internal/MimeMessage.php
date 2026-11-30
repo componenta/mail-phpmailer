@@ -28,10 +28,9 @@ final class MimeMessage extends PHPMailer
         $this->cc = self::pairs($message->cc);
         $this->bcc = self::pairs($message->bcc);
         $this->ReplyTo = self::pairs($message->replyTo);
-        $this->all_recipients = array_fill_keys(array_map(
-            static fn(Address $address): string => $address->email,
-            [...$message->to, ...$message->cc, ...$message->bcc],
-        ), true);
+        // Do not build PHPMailer's transport recipient index. This instance
+        // only renders MIME; SMTPUTF8 and the actual recipient set are owned
+        // by the Componenta message/envelope and the SMTP adapter.
     }
 
     /** @param string $address
