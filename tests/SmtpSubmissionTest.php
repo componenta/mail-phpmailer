@@ -6,7 +6,6 @@ use Componenta\Mail\{Address, Body, Envelope, Message, RecipientStatus, SendResu
 use Componenta\Mail\Exception\{TransportException, UnsupportedFeatureException};
 use Componenta\Mail\PHPMailer\{Encryption, SmtpConfig, SmtpCredentials, SmtpMailer};
 use Componenta\Mail\PHPMailer\Internal\{CheckedSmtp, MimeEncoder, SmtpTransaction};
-use PHPMailer\PHPMailer\SMTP;
 
 /**
  * Execute the real adapter inside the Pest process so its network code is
@@ -310,50 +309,45 @@ test('STARTTLS refusal prevents authentication and TLS 1.2 and 1.3 are supported
 });
 
 
-/** Fail a real socket write on a chosen SMTP command; no SMTP method is mocked. */
-final class SmtpFaultWriteFilter extends php_user_filter
+/**
+ * Simulate an I/O exception at the write boundary, while negotiating with a
+ * real socket and letting CheckedSmtp process all actual server responses.
+ */
+final class FailingWriteSmtp extends CheckedSmtp
 {
-    public function filter($in, $out, &$consumed, bool $closing): int
+    public bool $faultTriggered = false;
+
+    public function __construct(private readonly string $fault)
     {
-        while ($bucket = stream_bucket_make_writeable($in)) {
-            if (str_starts_with($bucket->data, $this->params)) {
-                throw new RuntimeException('simulated transport write failure');
-            }
-            $consumed += $bucket->dataLength;
-            stream_bucket_append($out, $bucket);
+    }
+
+    public function client_send(#[\SensitiveParameter] $data, $command = ''): int
+    {
+        if (str_starts_with($data, $this->fault)) {
+            $this->faultTriggered = true;
+            throw new \PHPMailer\PHPMailer\Exception('simulated transport write failure');
         }
-        return PSFS_PASS_ON;
+        return parent::client_send($data, $command);
     }
 }
 
 /** Exercise a negotiated, real connection with a deterministic write failure. */
 function submissionWithWriteFault(string $command, array $options = []): array
 {
-    if (!in_array('componenta.mail.smtp.writefault', stream_get_filters(), true)) {
-        if (!stream_filter_register('componenta.mail.smtp.writefault', SmtpFaultWriteFilter::class)) {
-            throw new RuntimeException('Cannot register test write filter.');
-        }
-    }
     return submitToFixture($options, submit: static function (int $port, Message $message, Envelope $envelope) use ($command): SendResult {
-        $smtp = new CheckedSmtp();
+        $smtp = new FailingWriteSmtp($command);
         $smtp->setTimeout(1);
         $smtp->Timelimit = 1;
-        if (!$smtp->connect('127.0.0.1', $port, 1) || !$smtp->hello('test.example.org')) {
-            $smtp->close();
-            throw new RuntimeException('Cannot establish fixture SMTP session.');
-        }
         try {
-            $connection = (new ReflectionProperty(SMTP::class, 'smtp_conn'))->getValue($smtp);
-            if (!is_resource($connection)) {
-                throw new RuntimeException('Fixture connection is not a stream.');
-            }
-            $filter = stream_filter_append($connection, 'componenta.mail.smtp.writefault', STREAM_FILTER_WRITE, $command);
-            if ($filter === false) {
-                throw new RuntimeException('Cannot install fault filter.');
+            if (!$smtp->connect('127.0.0.1', $port, 1) || !$smtp->hello('test.example.org')) {
+                throw new RuntimeException('Cannot establish fixture SMTP session.');
             }
             return SmtpTransaction::submit($smtp, $envelope, (new MimeEncoder())->encode($message, $envelope));
         } finally {
             $smtp->close();
+            if (!$smtp->faultTriggered) {
+                throw new RuntimeException('Requested write fault was not exercised.');
+            }
         }
     });
 }

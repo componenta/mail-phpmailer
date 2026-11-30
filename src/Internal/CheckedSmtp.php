@@ -13,7 +13,7 @@ use PHPMailer\PHPMailer\SMTP;
  * and incomplete command replies. No SMTP command or DATA framing is reimplemented.
  * @internal
  */
-final class CheckedSmtp extends SMTP
+class CheckedSmtp extends SMTP
 {
     private RecipientStatus $dataStatus = RecipientStatus::TemporaryFailure;
 
