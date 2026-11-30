@@ -90,7 +90,13 @@ class CheckedSmtp extends SMTP
     /** @param string $host */
     public function hello($host = ''): bool
     {
-        if ($this->sendHello('EHLO', $host)) {
+        // RFC 5321 §4.1.1.1 and §4.1.3: EHLO accepts an IPv4
+        // address-literal, not a bare numeric address. Keep the configured
+        // value intact for the legacy HELO fallback (Domain grammar).
+        $ehlo = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+            ? '[' . $host . ']'
+            : $host;
+        if ($this->sendHello('EHLO', $ehlo)) {
             return true;
         }
         // Fall back only after an explicit, complete rejection of EHLO.

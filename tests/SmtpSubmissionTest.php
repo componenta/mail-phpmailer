@@ -22,6 +22,7 @@ function submitToFixture(
     bool $trust = true,
     string $host = '127.0.0.1',
     ?Closure $submit = null,
+    string $helo = 'test.example.org',
 ): array {
     $process = proc_open(
         ['python3', __DIR__ . '/serve.py', json_encode($options === [] ? new stdClass() : $options, JSON_THROW_ON_ERROR)],
@@ -50,7 +51,7 @@ function submitToFixture(
                 port: $config['port'],
                 credentials: $authenticate ? new SmtpCredentials('test-user', 'test-password') : null,
                 timeout: 1,
-                helo: 'test.example.org',
+                helo: $helo,
                 caFile: $trust ? $config['ca'] : null,
             ));
             $message ??= new Message(
@@ -581,4 +582,36 @@ test('legacy RCPT 552 compatibility never weakens permanent MAIL or DATA refusal
         ));
         expect($submission['result']->transportId)->toBeNull();
     }
+});
+
+
+test('EHLO renders configured IPv4 identities as address literals before and after STARTTLS', function (): void {
+    // The address is an identity argument, not the remote endpoint.
+    $submission = submitToFixture(helo: '192.0.2.1');
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(
+        ['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted',
+    ));
+    expect($submission['commands'][0])->toBe("EHLO [192.0.2.1]\r\n");
+
+    $submission = submitToFixture(
+        ['tls' => true], encryption: Encryption::StartTls,
+        host: 'localhost', helo: '192.0.2.1',
+    );
+    expect(fixtureOutcomes($submission))->toBe(array_fill_keys(
+        ['to@example.org', 'cc@example.org', 'hidden@example.org'], 'accepted',
+    ));
+    expect(array_slice($submission['commands'], 0, 3))->toBe([
+        "EHLO [192.0.2.1]\r\n", "STARTTLS\r\n", "EHLO [192.0.2.1]\r\n",
+    ]);
+});
+
+test('legacy HELO fallback retains the configured identity and DNS names are not bracketed', function (): void {
+    $submission = submitToFixture(['ehlo_reply' => "502 unsupported\r\n"], helo: '192.0.2.1');
+    expect(fixtureOutcomes($submission))->toHaveCount(3);
+    expect(array_slice($submission['commands'], 0, 2))->toBe([
+        "EHLO [192.0.2.1]\r\n", "HELO 192.0.2.1\r\n",
+    ]);
+    $submission = submitToFixture(helo: 'client.example.org');
+    expect(fixtureOutcomes($submission))->toHaveCount(3);
+    expect($submission['commands'][0])->toBe("EHLO client.example.org\r\n");
 });
