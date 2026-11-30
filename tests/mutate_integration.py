@@ -24,6 +24,7 @@ WRITER = "src/Internal/HeaderWriter.php"
 MUTANTS = [
     ("ignore_explicit_envelope", SMTP, "$envelope ??= $message->envelope();", "$envelope = $message->envelope();", "test_explicit_envelope_with_empty_reverse_path"),
     ("replace_null_reverse_path", TRANSACTION, "$envelope->sender->email ?? ''", "$envelope->sender->email ?? $envelope->recipients[0]->email", "test_explicit_envelope_with_empty_reverse_path"),
+    ("classify_legacy_rcpt_552_as_permanent", TRANSACTION, "$code === 552 ? RecipientStatus::TemporaryFailure : Reply::rejection($code)", "Reply::rejection($code)", "test_legacy_rcpt_552_is_retryable_but_other_552_replies_are_permanent"),
     ("forget_rcpt_rejection", TRANSACTION, "$statuses[$recipient->email] = $rejection;", "$statuses[$recipient->email] = RecipientStatus::Accepted;", "test_partial_recipients"),
     ("overwrite_prior_rejection_on_shutdown", TRANSACTION, "return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);", "return self::result($envelope, [], RecipientStatus::TemporaryFailure);", "test_forwarded_recipient_and_prior_rejection_on_session_shutdown", 0),
     ("send_data_with_no_recipients", TRANSACTION, "if ($pending === []) {", "if (false) {", "test_all_rejected_does_not_send_data"),

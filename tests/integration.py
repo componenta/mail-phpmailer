@@ -253,6 +253,28 @@ class Integration(unittest.TestCase):
         self.assertEqual(result["outcomes"], {"to@example.org": "permanent_failure", "cc@example.org": "temporary_failure", "hidden@example.org": "temporary_failure"})
         self.assertNotIn(b"DATA\r\n", s.commands)
 
+    def test_legacy_rcpt_552_is_retryable_but_other_552_replies_are_permanent(self):
+        server = Server(replies={
+            "to@example.org": b"552 Too many recipients\r\n",
+            "cc@example.org": b"553 Mailbox not allowed\r\n",
+        })
+        result = server.run()
+        self.assertEqual(result["outcomes"], {
+            "to@example.org": "temporary_failure",
+            "cc@example.org": "permanent_failure",
+            "hidden@example.org": "accepted",
+        })
+        self.assertEqual(server.commands.count(b"DATA\r\n"), 1)
+        for kwargs in [
+            {"replies": {"mail": b"552 Storage allocation exceeded\r\n"}},
+            {"data_reply": b"552 Too much mail data\r\n"},
+            {"final": b"552 Too much mail data\r\n"},
+        ]:
+            with self.subTest(kwargs=kwargs):
+                server = Server(**kwargs)
+                self.assertEqual(server.run()["outcomes"], dict.fromkeys(
+                    ["to@example.org", "cc@example.org", "hidden@example.org"], "permanent_failure"))
+
     def test_partial_recipients(self):
         s = Server(replies={"cc@example.org": b"450 later\r\n", "hidden@example.org": b"550 denied\r\n"})
         self.assertEqual(s.run()["outcomes"], {"to@example.org": "accepted", "cc@example.org": "temporary_failure", "hidden@example.org": "permanent_failure"})

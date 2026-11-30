@@ -524,3 +524,61 @@ test('a failure while submitting an accepted message cannot turn cleanup into a 
     expect($submission['result']->transportId)->toBe('TEST123');
     expect($submission['wire'])->not->toBe('');
 });
+
+
+test('legacy SMTP recipient buffer exhaustion preserves accepted recipients and permits targeted retry', function (): void {
+    $from = new Address('sender@example.org');
+    $message = new Message($from, 'Bulk submission', Body::plain('body'), [new Address('visible@example.org')]);
+    $addresses = array_map(static fn(int $i): Address => new Address("user$i@example.org"), range(1, 102));
+    $envelope = new Envelope($from, $addresses);
+    $submission = submitToFixture([
+        'replies' => [
+            'user101@example.org' => "552 Too many recipients\r\n",
+            'user102@example.org' => "452 Too many recipients\r\n",
+        ],
+    ], $message, $envelope);
+    expect($submission['error'])->toBeNull();
+    $result = $submission['result'];
+    expect($result)->toBeInstanceOf(SendResult::class);
+    expect($result->envelope)->toBe($envelope);
+    expect($result->recipientsWithStatus(RecipientStatus::Accepted))->toBe(array_slice($addresses, 0, 100));
+    expect($result->recipientsWithStatus(RecipientStatus::TemporaryFailure))->toBe(array_slice($addresses, 100));
+    expect($result->recipientsWithStatus(RecipientStatus::PermanentFailure))->toBe([]);
+    expect($result->recipientsWithStatus(RecipientStatus::Unknown))->toBe([]);
+    expect(array_count_values($submission['commands'])["DATA\r\n"])->toBe(1);
+
+    // The adapter never retries implicitly. Only the caller constructs a new
+    // envelope containing the recipients definitely not accepted.
+    $retry = new Envelope($from, $result->recipientsWithStatus(RecipientStatus::TemporaryFailure));
+    $submission = submitToFixture([], $message, $retry);
+    expect(fixtureOutcomes($submission))->toBe([
+        'user101@example.org' => 'accepted',
+        'user102@example.org' => 'accepted',
+    ]);
+    $rcpt = array_values(array_filter($submission['commands'], static fn(string $command): bool => str_starts_with($command, 'RCPT TO:')));
+    expect($rcpt)->toBe(["RCPT TO:<user101@example.org>\r\n", "RCPT TO:<user102@example.org>\r\n"]);
+});
+
+test('legacy RCPT 552 compatibility never weakens permanent MAIL or DATA refusals', function (): void {
+    $submission = submitToFixture(['replies' => [
+        'to@example.org' => "552 Too many recipients\r\n",
+        'cc@example.org' => "553 Mailbox not allowed\r\n",
+    ]]);
+    expect(fixtureOutcomes($submission))->toBe([
+        'to@example.org' => 'temporary_failure',
+        'cc@example.org' => 'permanent_failure',
+        'hidden@example.org' => 'accepted',
+    ]);
+    foreach ([
+        ['replies' => ['mail' => "552 Storage allocation exceeded\r\n"]],
+        ['data_reply' => "552 Too much mail data\r\n"],
+        ['final' => "552 Too much mail data\r\n"],
+    ] as $options) {
+        $submission = submitToFixture($options);
+        expect(fixtureOutcomes($submission))->toBe(array_fill_keys(
+            ['to@example.org', 'cc@example.org', 'hidden@example.org'],
+            'permanent_failure',
+        ));
+        expect($submission['result']->transportId)->toBeNull();
+    }
+});

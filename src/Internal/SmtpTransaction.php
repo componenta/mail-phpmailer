@@ -40,7 +40,11 @@ final class SmtpTransaction
                     continue;
                 }
                 $code = $smtp->replyCode();
-                $rejection = Reply::rejection($code);
+                // RFC 5321 §4.5.3.1.10: legacy servers may report recipient
+                // buffer exhaustion as 552 instead of 452. Without reliable
+                // distinguishing information, prefer a retryable RCPT result.
+                // This exception is strictly local to RCPT, never MAIL/DATA.
+                $rejection = $code === 552 ? RecipientStatus::TemporaryFailure : Reply::rejection($code);
                 if ($rejection === null || $code === 421) {
                     // Abort without DATA. Even recipients accepted at RCPT have not
                     // been handed off. Unattempted recipients can safely be retried.
