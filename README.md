@@ -47,3 +47,5 @@ Pest tests cover configuration and MIME encoding. Python integration tests launc
 ### Quality measurements
 
 Run `composer mutate` with Xdebug coverage enabled, and `composer bench` without Xdebug. Mutation runs include all source classes rather than only covered lines; uncovered mutations are reported. Benchmarks report the median elapsed microseconds per operation over five samples and the largest incremental PHP-managed peak allocation, not RSS or a performance guarantee. The MIME benchmark excludes network delivery; the subprocess SMTP integration suite is not instrumented by Pest's mutation engine. Its fault-injection coverage must be assessed separately.
+
+`composer mutate:integration` runs a baseline SMTP integration suite and targeted semantic mutations in an isolated temporary copy of source, tests and dependencies. It requires every listed mutant to be detected by a real SMTP regression test; infrastructure errors and syntax failures are not counted as kills. This targeted score is distinct from the general Pest mutation score.

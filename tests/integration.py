@@ -15,9 +15,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class Server:
-    def __init__(self, *, replies=None, final=b"250 2.0.0 queued as TEST123\r\n",
+    def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n"):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -29,6 +29,7 @@ class Server:
         self.ehlo_reply = ehlo_reply
         self.greeting = greeting
         self.auth_ok = auth_ok
+        self.quit_reply = quit_reply
         self.commands = []
         self.wire = b""
         self.errors = []
@@ -121,7 +122,8 @@ class Server:
                     if not self.final.endswith(b"\r\n"):
                         break
                 elif upper == b"QUIT\r\n":
-                    conn.sendall(b"221 bye\r\n")
+                    if self.quit_reply is not None:
+                        conn.sendall(self.quit_reply)
                     break
                 else:
                     conn.sendall(b"500 unexpected\r\n")
@@ -156,6 +158,7 @@ class Integration(unittest.TestCase):
         server = Server()
         result = server.run()
         self.assertEqual(result["outcomes"], dict.fromkeys(["to@example.org", "cc@example.org", "hidden@example.org"], "accepted"))
+        self.assertEqual(result["transportId"], "TEST123")
         self.assertIn(b"MAIL FROM:<sender@example.org>\r\n", server.commands)
         self.assertIn(b"RCPT TO:<hidden@example.org>\r\n", server.commands)
         msg = email.message_from_bytes(server.wire, policy=email.policy.default)
@@ -211,6 +214,27 @@ class Integration(unittest.TestCase):
         self.assertIn(b"RCPT TO:<user@example.org>\r\n", s.commands)
         msg = email.message_from_bytes(s.wire, policy=email.policy.default)
         self.assertEqual([a.addr_spec for a in msg["To"].addresses], ["User@example.org", "user@example.org"])
+
+    def test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id(self):
+        for reply in [None, b"500 failed\r\n", b"221"]:
+            with self.subTest(reply=reply):
+                s = Server(quit_reply=reply)
+                result = s.run()
+                self.assertEqual(set(result["outcomes"].values()), {"accepted"})
+                self.assertEqual(result["transportId"], "TEST123")
+        for final in [b"250 OK id=invalid id\r\n", b"250 OK id=" + b"x" * 257 + b"\r\n", b"250 accepted\r\n"]:
+            s = Server(final=final)
+            result = s.run()
+            self.assertEqual(set(result["outcomes"].values()), {"accepted"})
+            self.assertIsNone(result["transportId"])
+
+    def test_forwarded_recipient_and_prior_rejection_on_session_shutdown(self):
+        s = Server(replies={"to@example.org": b"251 forwarding\r\n"})
+        self.assertEqual(set(s.run()["outcomes"].values()), {"accepted"})
+        s = Server(replies={"to@example.org": b"550 denied\r\n", "cc@example.org": b"421 closing\r\n"})
+        result = s.run()
+        self.assertEqual(result["outcomes"], {"to@example.org": "permanent_failure", "cc@example.org": "temporary_failure", "hidden@example.org": "temporary_failure"})
+        self.assertNotIn(b"DATA\r\n", s.commands)
 
     def test_partial_recipients(self):
         s = Server(replies={"cc@example.org": b"450 later\r\n", "hidden@example.org": b"550 denied\r\n"})

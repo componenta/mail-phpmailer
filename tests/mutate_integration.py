@@ -1,0 +1,113 @@
+"""Targeted, behavior-based SMTP fault mutations in an isolated checkout.
+
+This complements the general Pest mutation run; its denominator is only the
+explicit mutations below, not all possible mutations in the adapter.
+"""
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SMTP = "src/SmtpMailer.php"
+CHECKED = "src/Internal/CheckedSmtp.php"
+REPLY = "src/Internal/Reply.php"
+HEADER = "src/Internal/MimeMessage.php"
+WRITER = "src/Internal/HeaderWriter.php"
+
+# name, source, exact original, replacement, integration regression test.
+MUTANTS = [
+    ("ignore_explicit_envelope", SMTP, "$envelope ??= $message->envelope();", "$envelope = $message->envelope();", "test_explicit_envelope_with_empty_reverse_path"),
+    ("replace_null_reverse_path", SMTP, "$envelope->sender->email ?? ''", "$envelope->sender->email ?? $message->from->email", "test_explicit_envelope_with_empty_reverse_path"),
+    ("forget_rcpt_rejection", SMTP, "$statuses[$recipient->email] = $rejection;", "$statuses[$recipient->email] = RecipientStatus::Accepted;", "test_partial_recipients"),
+    ("overwrite_prior_rejection_on_shutdown", SMTP, "return self::result($envelope, $statuses, RecipientStatus::TemporaryFailure);", "return self::result($envelope, [], RecipientStatus::TemporaryFailure);", "test_forwarded_recipient_and_prior_rejection_on_session_shutdown", 0),
+    ("send_data_with_no_recipients", SMTP, "if ($pending === []) {", "if (false) {", "test_all_rejected_does_not_send_data"),
+    ("accept_rejected_mail_from", SMTP, "Reply::rejection($code) ?? RecipientStatus::TemporaryFailure", "RecipientStatus::Accepted", "test_mail_from_and_data_rejections"),
+    ("drop_transport_id", SMTP, "$transportId = $id;", "$transportId = null;", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
+    ("allow_malformed_transaction_id", SMTP, "is_string($id) && preg_match('/\\A[\\x21-\\x7e]{1,256}\\z/D', $id) === 1", "is_string($id)", "test_known_data_acceptance_survives_quit_failure_and_bad_transaction_id"),
+    ("mark_missing_final_reply_retryable", CHECKED, "(Reply::rejection($code) ?? RecipientStatus::Unknown)", "(Reply::rejection($code) ?? RecipientStatus::TemporaryFailure)", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),
+    ("mark_missing_data_prompt_unknown", CHECKED, "Reply::rejection($code) ?? RecipientStatus::TemporaryFailure;", "Reply::rejection($code) ?? RecipientStatus::Unknown;", "test_disconnect_or_truncated_reply_before_data_body_is_safe_to_retry"),
+    ("accept_truncated_reply", CHECKED, "$valid = $ok && $code !== null && in_array($code, (array) $expect, true);", "$valid = $ok;", "test_lost_or_truncated_final_reply_is_unknown_only_for_pending_recipients"),
+    ("classify_5xx_as_temporary", REPLY, "return RecipientStatus::PermanentFailure;", "return RecipientStatus::TemporaryFailure;", "test_partial_recipients"),
+    ("unconditional_helo_fallback", CHECKED, "if (!in_array($this->replyCode(), [500, 502, 504], true)) {", "if (false) {", "test_ehlo_fallback_only_for_complete_command_rejection"),
+    ("skip_smtputf8_capability", SMTP, "if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {", "if (false) {", "test_smtputf8_capability"),
+    ("omit_8bitmime_parameter", CHECKED, "> SMTPUTF8 BODY=8BITMIME", "> SMTPUTF8", "test_smtputf8_capability"),
+    ("downgrade_starttls", SMTP, "if ($config->encryption === Encryption::StartTls) {", "if ($config->encryption === Encryption::StartTls && $smtp->getServerExt('STARTTLS')) {", "test_starttls_never_downgrades"),
+    ("disable_peer_verification", SMTP, "'verify_peer' => true", "'verify_peer' => false", "test_tls_authentication_and_certificate_validation"),
+    ("disable_hostname_verification", SMTP, "'verify_peer_name' => true", "'verify_peer_name' => false", "test_tls_authentication_and_certificate_validation"),
+    ("ignore_authentication_rejection", SMTP, "&& !$smtp->authenticate($config->credentials->username, $config->credentials->password())", "&& !$smtp->authenticate($config->credentials->username, $config->credentials->password()) && false", "test_tls_authentication_and_certificate_validation"),
+    ("drop_sender_header", HEADER, "return $prefix . $headers;", "return $headers;", "test_success_mime_bcc_and_duplicate_binary_attachments"),
+    ("expose_blind_recipient_in_header", HEADER, "return $prefix . $headers;", "return $prefix . $headers . $this->addrAppend('X-Blind', $this->bcc);", "test_success_mime_bcc_and_duplicate_binary_attachments"),
+    ("drop_attachment_content", HEADER, "$this->encodeString($attachment->content, self::ENCODING_BASE64)", "$this->encodeString('', self::ENCODING_BASE64)", "test_success_mime_bcc_and_duplicate_binary_attachments"),
+    ("truncate_subject", HEADER, "HeaderWriter::text($name, $this->message->subject)", "HeaderWriter::text($name, substr($this->message->subject, 0, 20))", "test_long_unicode_and_ascii_headers_round_trip"),
+    ("drop_reply_to", HEADER, "$this->ReplyTo = self::pairs($message->replyTo);", "$this->ReplyTo = [];", "test_success_mime_bcc_and_duplicate_binary_attachments"),
+]
+
+
+def run(root, test=None):
+    cmd = [sys.executable, "tests/integration.py"]
+    if test:
+        cmd.append("Integration." + test)
+    return subprocess.run(cmd, cwd=root, text=True, capture_output=True, timeout=90)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="mail-smtp-mutants-") as directory:
+        root = pathlib.Path(directory)
+        for name in ["src", "tests", "vendor"]:
+            shutil.copytree(ROOT / name, root / name)
+        baseline = run(root)
+        if baseline.returncode:
+            raise SystemExit("Baseline integration suite failed:\n" + baseline.stdout + baseline.stderr)
+        results = {}
+        for item in MUTANTS:
+            name, relative, original, replacement, test, *indices = item
+            path = root / relative
+            source = path.read_text()
+            count = source.count(original)
+            if indices:
+                index = indices[0]
+                if count <= index:
+                    raise SystemExit(f"Stale mutation {name}: {count} matches")
+                start = -1
+                for _ in range(index + 1):
+                    start = source.index(original, start + 1)
+                changed = source[:start] + replacement + source[start + len(original):]
+            else:
+                if count != 1:
+                    raise SystemExit(f"Stale mutation {name}: expected exactly one match, found {count}")
+                changed = source.replace(original, replacement, 1)
+            if changed == source:
+                raise SystemExit(f"Mutation {name} made no change")
+            path.write_text(changed)
+            try:
+                lint = subprocess.run(["php", "-l", str(path)], text=True, capture_output=True)
+                if lint.returncode:
+                    results[name] = "invalid (syntax)"
+                else:
+                    result = run(root, test)
+                    output = result.stdout + result.stderr
+                    if result.returncode == 0:
+                        results[name] = "survived"
+                    elif any(marker in output for marker in ["SMTP fixture failed:", "subprocess.TimeoutExpired", "subprocess.CalledProcessError", "PHP Fatal error", "PHP Parse error", "Ran 0 tests", "Failed to import test module"]):
+                        results[name] = "invalid (fixture/runtime)"
+                    elif result.returncode == 1 and "FAILED (" in output:
+                        results[name] = "killed"
+                    else:
+                        results[name] = "invalid (unexpected exit)"
+                    if results[name] != "killed":
+                        print(output, flush=True)
+            except subprocess.TimeoutExpired:
+                results[name] = "invalid (timeout)"
+            finally:
+                path.write_text(source)
+            print(f"{name}: {results[name]}", flush=True)
+        killed = list(results.values()).count("killed")
+        print(json.dumps({"targeted_mutants": len(results), "killed": killed, "results": results}, indent=2))
+        return 0 if killed == len(MUTANTS) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

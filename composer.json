@@ -40,7 +40,8 @@
             "@integration"
         ],
         "mutate": "@php vendor/bin/pest --mutate --everything --parallel --no-cache",
-        "bench": "@php benchmarks/run.php"
+        "bench": "@php benchmarks/run.php",
+        "mutate:integration": "python3 tests/mutate_integration.py"
     },
     "config": {
         "allow-plugins": {
