@@ -136,7 +136,7 @@ class CheckedSmtp extends SMTP
         $normalized = preg_replace_callback(
             '/(\r\n250[- ])([A-Za-z0-9][A-Za-z0-9-]*)(?=[ \r\n])/',
             static fn(array $match): string => $match[1] . strtoupper($match[2]),
-            $original,
+            $original ?? '',
         );
         if ($normalized === null) {
             throw new Exception('Unable to parse SMTP capabilities.');
