@@ -46,17 +46,7 @@ final class MimeEncoder
             throw new TransportException('Mail encoding failed before submission.');
         }
 
-        // PHPMailer's SMTP::data splits overlong lines, potentially corrupting headers.
-        // Reject before any SMTP connection rather than silently rewriting.
-        if (preg_match('/[^\r\n]{999}/', $wire) !== 0
-            || preg_match('/(?<!\r)\n|\r(?!\n)/', $wire) !== 0
-        ) {
-            throw new UnsupportedFeatureException('Encoded message exceeds SMTP line limits or has invalid line endings.');
-        }
-        $separator = strpos($wire, "\r\n\r\n");
-        if ($separator === false || preg_match('/(?:\A|\r\n)(?:Bcc|Resent-Bcc):/i', substr($wire, 0, $separator)) !== 0) {
-            throw new TransportException('Unsafe or invalid message headers.');
-        }
+        WireValidator::assertValid($wire);
         return $wire;
     }
 
