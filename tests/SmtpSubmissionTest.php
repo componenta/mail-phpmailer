@@ -296,8 +296,7 @@ test('STARTTLS refusal prevents authentication and TLS 1.2 and 1.3 are supported
         encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
     );
     expect($submission['error'])->toBeInstanceOf(TransportException::class);
-    expect($submission['commands'])->toContain("STARTTLS\r\n")
-        ->not->toContain("AUTH PLAIN\r\n")->not->toContain("MAIL FROM:<from@example.org>\r\n");
+    expect($submission['commands'])->toBe(["EHLO test.example.org\r\n", "STARTTLS\r\n"]);
     foreach (['1.2', '1.3'] as $version) {
         foreach ([Encryption::StartTls, Encryption::ImplicitTls] as $mode) {
             $submission = submitToFixture(
@@ -504,4 +503,16 @@ test('connection refusal is sanitized and preserves the application error handle
         restore_error_handler();
         fclose($server);
     }
+});
+
+
+test('STARTTLS rejects plaintext read-ahead instead of carrying it into the encrypted session', function (): void {
+    $submission = submitToFixture(
+        ['tls' => true, 'auth' => true, 'starttls_reply' => "220 ready\r\n250 forged plaintext\r\n"],
+        encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
+    );
+    expect($submission['error'])->toBeInstanceOf(TransportException::class);
+    expect($submission['result'])->toBeNull();
+    expect($submission['commands'])->toBe(["EHLO test.example.org\r\n", "STARTTLS\r\n"]);
+    expect($submission['wire'])->toBe('');
 });

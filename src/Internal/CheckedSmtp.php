@@ -119,6 +119,11 @@ class CheckedSmtp extends SMTP
         if (!$this->sendCommand('STARTTLS', 'STARTTLS', 220) || !is_resource($this->smtp_conn)) {
             return false;
         }
+        // No plaintext response bytes may cross the STARTTLS boundary. The
+        // server must wait for the TLS ClientHello after its final 220 line.
+        if (stream_get_meta_data($this->smtp_conn)['unread_bytes'] !== 0) {
+            return false;
+        }
         // A failed certificate check is an expected transport failure. Do not
         // expose OpenSSL diagnostics or let an application's warning handler
         // turn this handshake into a different failure.
@@ -127,7 +132,7 @@ class CheckedSmtp extends SMTP
             return stream_socket_enable_crypto(
                 $this->smtp_conn,
                 true,
-                STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
+                TlsPolicy::clientMethods(),
             ) === true;
         } finally {
             restore_error_handler();

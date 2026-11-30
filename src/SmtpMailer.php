@@ -6,7 +6,7 @@ namespace Componenta\Mail\PHPMailer;
 
 use Componenta\Mail\{Envelope, MailerInterface, Message, SendResult};
 use Componenta\Mail\Exception\{MailExceptionInterface, TransportException, UnsupportedFeatureException};
-use Componenta\Mail\PHPMailer\Internal\{CheckedSmtp, MimeEncoder, SmtpTransaction};
+use Componenta\Mail\PHPMailer\Internal\{CheckedSmtp, MimeEncoder, SmtpTransaction, TlsPolicy};
 use PHPMailer\PHPMailer\SMTP;
 
 final readonly class SmtpMailer implements MailerInterface
@@ -47,20 +47,11 @@ final readonly class SmtpMailer implements MailerInterface
     private function connect(CheckedSmtp $smtp): void
     {
         if (!function_exists('stream_socket_client')) {
-            // PHPMailer can fall back to fsockopen, which cannot apply our TLS context.
+            // The checked socket opener requires explicit stream contexts.
             throw new TransportException('SMTP requires stream_socket_client.');
         }
         $config = $this->config;
-        $options = ['ssl' => [
-            'verify_peer' => true,
-            'verify_peer_name' => true,
-            'allow_self_signed' => false,
-            'peer_name' => $config->host,
-            'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
-        ]];
-        if ($config->caFile !== null) {
-            $options['ssl']['cafile'] = $config->caFile;
-        }
+        $options = TlsPolicy::options($config);
         $host = ($config->encryption === Encryption::ImplicitTls ? 'ssl://' : '') . $config->host;
         if (!$smtp->connect($host, $config->port, $config->timeout, $options)
             || $smtp->replyCode() !== 220

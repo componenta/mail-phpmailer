@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SMTP = "src/SmtpMailer.php"
 TRANSACTION = "src/Internal/SmtpTransaction.php"
 CHECKED = "src/Internal/CheckedSmtp.php"
+TLS = "src/Internal/TlsPolicy.php"
 REPLY = "src/Internal/Reply.php"
 READER = "src/Internal/ReplyReader.php"
 HEADER = "src/Internal/MimeMessage.php"
@@ -42,8 +43,8 @@ MUTANTS = [
     ("skip_smtputf8_capability", SMTP, "if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {", "if (false) {", "test_smtputf8_capability"),
     ("omit_8bitmime_parameter", CHECKED, "> SMTPUTF8 BODY=8BITMIME", "> SMTPUTF8", "test_smtputf8_capability"),
     ("downgrade_starttls", SMTP, "if ($config->encryption === Encryption::StartTls) {", "if ($config->encryption === Encryption::StartTls && $smtp->getServerExt('STARTTLS')) {", "test_starttls_never_downgrades"),
-    ("disable_peer_verification", SMTP, "'verify_peer' => true", "'verify_peer' => false", "test_tls_authentication_and_certificate_validation"),
-    ("disable_hostname_verification", SMTP, "'verify_peer_name' => true", "'verify_peer_name' => false", "test_tls_authentication_and_certificate_validation"),
+    ("disable_peer_verification", TLS, "'verify_peer' => true", "'verify_peer' => false", "test_tls_authentication_and_certificate_validation"),
+    ("disable_hostname_verification", TLS, "'verify_peer_name' => true", "'verify_peer_name' => false", "test_tls_authentication_and_certificate_validation"),
     ("ignore_authentication_rejection", SMTP, "&& !$smtp->authenticate($config->credentials->username, $config->credentials->password())", "&& !$smtp->authenticate($config->credentials->username, $config->credentials->password()) && false", "test_tls_authentication_and_certificate_validation"),
     ("drop_sender_header", HEADER, "return $prefix . $headers;", "return $headers;", "test_success_mime_bcc_and_duplicate_binary_attachments"),
     ("expose_blind_recipient_in_header", HEADER, "return $prefix . $headers;", "return $prefix . $headers . $this->addrAppend('X-Blind', $this->bcc);", "test_success_mime_bcc_and_duplicate_binary_attachments"),

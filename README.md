@@ -75,3 +75,5 @@ The targeted fault suite now includes both incoming reply resource boundaries. T
 Every multipart/related entity declares its HTML root media type as required by RFC 2387; the first part is the root when no start parameter is present.
 
 The benchmark also measures validated SMTP reply reading over an already-connected local socket pair: a short response, an eight-line EHLO response, a 512-octet line, and a 128-line response. Each operation verifies the exact response and includes the fixture write; DNS, TLS handshakes and remote latency are excluded.
+
+A single internal TLS policy supplies the explicit peer/hostname verification options and TLS 1.2/1.3 protocol mask to both implicit TLS and STARTTLS. STARTTLS also rejects unread plaintext buffered beyond the final 220 response; no pre-TLS response bytes may be reused after upgrading the socket. Rejection of STARTTLS is tested against the complete command transcript, not just absence of authentication.
