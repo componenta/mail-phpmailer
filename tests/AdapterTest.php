@@ -263,3 +263,34 @@ test('internal MIME mailbox validation rejects malformed addresses using the cor
     }
     expect(\Componenta\Mail\PHPMailer\Internal\MimeMessage::validateAddress('é@example.org'))->toBeTrue();
 });
+
+
+test('generated message identity is independent of HTTP host and internal machine name', function (): void {
+    $message = new Message(
+        new Address('from@example.org'), 'subject', Body::plain('body'),
+        [new Address('to@example.net')],
+    );
+    $encoder = new MimeEncoder();
+    $hadServerName = array_key_exists('SERVER_NAME', $_SERVER);
+    $original = $_SERVER['SERVER_NAME'] ?? null;
+    try {
+        $_SERVER['SERVER_NAME'] = 'request-controlled.example.net';
+        $first = $encoder->encode($message, $message->envelope());
+        $_SERVER['SERVER_NAME'] = 'internal-service.example.net';
+        $second = $encoder->encode($message, $message->envelope());
+        foreach ([$first, $second] as $wire) {
+            expect(preg_match('/(?:\A|\r\n)Message-ID: <([^<>\s]+)@example\.org>\r\n/', $wire))->toBe(1);
+            expect($wire)->not->toContain('request-controlled.example.net');
+            expect($wire)->not->toContain('internal-service.example.net');
+        }
+        preg_match('/(?:\A|\r\n)Message-ID: ([^\r\n]+)/', $first, $firstId);
+        preg_match('/(?:\A|\r\n)Message-ID: ([^\r\n]+)/', $second, $secondId);
+        expect($firstId[1])->not->toBe($secondId[1]);
+    } finally {
+        if ($hadServerName) {
+            $_SERVER['SERVER_NAME'] = $original;
+        } else {
+            unset($_SERVER['SERVER_NAME']);
+        }
+    }
+});

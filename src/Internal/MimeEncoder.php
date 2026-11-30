@@ -19,6 +19,9 @@ final class MimeEncoder
         $mailer->Encoding = PHPMailer::ENCODING_BASE64;
         $mailer->AllowEmpty = true;
         $mailer->XMailer = null;
+        // Derive Message-ID from the validated sender domain, never HTTP SERVER_NAME
+        // or the application's internal machine hostname.
+        $mailer->Hostname = $message->from->domain;
         $mailer->UseSMTPUTF8 = $message->requiresSmtpUtf8($envelope);
 
         try {

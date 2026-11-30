@@ -65,3 +65,5 @@ ASCII filenames containing encoded-word introducers (`=?`) use RFC 2231 paramete
 After a complete rejection of the initial DATA command, the adapter restores PHPMailer's command-mode state so an orderly QUIT is possible. Ambiguous replies and 421 shutdowns still cause immediate closure without additional commands.
 
 The mutation workflow enforces a minimum Pest score of 90% across all source classes, including uncovered mutations. The regular CI also checks production platform requirements and runs Composer's locked production dependency audit. The SMTP timeout limits connection and individual protocol operations; it is not an overall submission deadline.
+
+Message-ID is generated afresh by PHPMailer using the validated From domain, not HTTP SERVER_NAME or the local machine hostname. It is not a stable idempotency key across submissions.
