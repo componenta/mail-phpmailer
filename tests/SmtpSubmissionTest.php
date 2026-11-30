@@ -665,3 +665,28 @@ test('oversized SASL challenges fail closed without credentials or SMTP transact
     ]);
     expect($submission['wire'])->toBe('');
 });
+
+
+test('AUTH LOGIN never sends the password after an invalid or oversized second challenge', function (): void {
+    foreach ([
+        ["334 YQ==!\r\n", true],
+        ["334 Y Q==\r\n", true],
+        ["334 " . str_repeat('AAAA', 3071) . "\r\n", false],
+    ] as [$challenge, $cancel]) {
+        $submission = submitToFixture(
+            ['tls' => true, 'auth' => true, 'auth_mechanism' => 'LOGIN', 'password_challenge' => $challenge],
+            encryption: Encryption::StartTls, authenticate: true, host: 'localhost',
+        );
+        expect($submission['error'])->toBeInstanceOf(TransportException::class);
+        expect($submission['result'])->toBeNull();
+        $expected = [
+            "EHLO test.example.org\r\n", "STARTTLS\r\n", "EHLO test.example.org\r\n",
+            "AUTH LOGIN\r\n", base64_encode('test-user') . "\r\n",
+        ];
+        if ($cancel) {
+            $expected[] = "*\r\n";
+        }
+        expect($submission['commands'])->toBe($expected);
+        expect($submission['wire'])->toBe('');
+    }
+});

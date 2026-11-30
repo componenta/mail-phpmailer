@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 Ok: queued as TEST123\r\n",
                  utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n",
-                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None):
+                 ehlo_reply=None, greeting=b"220 test.example.org ESMTP\r\n", auth_ok=True, quit_reply=b"221 bye\r\n", hold_421=False, starttls_reply=b"220 ready\r\n", listener=None, auth_mechanism="PLAIN", auth_challenge=None, password_challenge=b"334 UGFzc3dvcmQ6\r\n"):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
@@ -34,6 +34,7 @@ class Server:
         self.auth_ok = auth_ok
         self.auth_mechanism = auth_mechanism
         self.auth_challenge = auth_challenge
+        self.password_challenge = password_challenge
         self.quit_reply = quit_reply
         self.hold_421 = hold_421
         self.starttls_reply = starttls_reply
@@ -112,7 +113,7 @@ class Server:
                         continue
                     if self.auth_mechanism == "LOGIN":
                         username_ok = credential == base64.b64encode(b"test-user") + b"\r\n"
-                        conn.sendall(b"334 UGFzc3dvcmQ6\r\n")
+                        conn.sendall(self.password_challenge)
                         credential = stream.readline()
                         if not credential:
                             break
@@ -412,6 +413,48 @@ class Integration(unittest.TestCase):
         result = s.run(encryption="starttls")
         self.assertTrue(result["exception"].endswith("TransportException"))
         self.assertFalse(any(c.startswith(b"MAIL FROM") or c.startswith(b"AUTH") for c in s.commands))
+
+    def test_auth_challenges_are_checked_at_every_exchange_step(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = str(pathlib.Path(directory) / "key.pem")
+            cert = str(pathlib.Path(directory) / "cert.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                            "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            for options, auth_commands in [
+                ({"auth_mechanism": "CRAM-MD5", "auth_challenge": b"334 YQ==!\r\n"},
+                 [b"AUTH CRAM-MD5\r\n", b"*\r\n"]),
+                ({"auth_mechanism": "LOGIN", "password_challenge": b"334 Y Q==\r\n"},
+                 [b"AUTH LOGIN\r\n", base64.b64encode(b"test-user") + b"\r\n", b"*\r\n"]),
+            ]:
+                with self.subTest(options=options):
+                    server = Server(tls=context, auth=True, **options)
+                    result = server.run(encryption="starttls", host="localhost", ca=cert, auth=True)
+                    self.assertTrue(result.get("exception", "").endswith("TransportException"))
+                    self.assertEqual(server.commands, [
+                        b"EHLO test.example.org\r\n", b"STARTTLS\r\n",
+                        b"EHLO test.example.org\r\n", *auth_commands,
+                    ])
+                    self.assertEqual(server.wire, b"")
+
+    def test_long_cram_md5_challenge_is_supported_only_during_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = str(pathlib.Path(directory) / "key.pem")
+            cert = str(pathlib.Path(directory) / "cert.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-keyout", key, "-out", cert, "-subj", "/CN=localhost",
+                            "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            challenge = b"<" + b"x" * 1000 + b"@example.org>"
+            server = Server(tls=context, auth=True, auth_mechanism="CRAM-MD5",
+                            auth_challenge=b"334 " + base64.b64encode(challenge) + b"\r\n")
+            result = server.run(encryption="starttls", host="localhost", ca=cert, auth=True)
+            self.assertEqual(set(result["outcomes"].values()), {"accepted"})
+            self.assertIn(b"AUTH CRAM-MD5\r\n", server.commands)
+            self.assertIn(b"DATA\r\n", server.commands)
 
     def test_tls_authentication_and_certificate_validation(self):
         with tempfile.TemporaryDirectory() as directory:

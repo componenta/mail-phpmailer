@@ -298,3 +298,14 @@ test('SASL challenges must contain canonical base64 or an empty challenge', func
         expect(\Componenta\Mail\PHPMailer\Internal\AuthChallenge::isValid($reply))->toBeFalse();
     }
 });
+
+
+test('SASL reply framing enforces the exact extended octet boundary independently of Base64 decoding', function (): void {
+    // ReplyReader validates SMTP framing; AuthChallenge separately validates
+    // the SASL payload, whose encoded length is always a multiple of four.
+    $line = '334 ' . str_repeat('A', 12282) . "\r\n";
+    expect(strlen($line))->toBe(12288);
+    expect(readSocketReply($line, true))->toBe($line);
+    expect(readSocketReply('334 ' . str_repeat('A', 12283) . "\r\n", true))->toBe('');
+    expect(\Componenta\Mail\PHPMailer\Internal\AuthChallenge::isValid($line))->toBeFalse();
+});
