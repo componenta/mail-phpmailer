@@ -15,10 +15,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 class Server:
     def __init__(self, *, replies=None, final=b"250 2.0.0 queued as TEST123\r\n",
-                 utf8=False, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n"):
+                 utf8=False, eightbit=True, tls=None, implicit=False, auth=False, data_reply=b"354 go\r\n"):
         self.replies = replies or {}
         self.final = final
         self.utf8 = utf8
+        self.eightbit = eightbit
         self.tls = tls
         self.implicit = implicit
         self.auth = auth
@@ -56,7 +57,9 @@ class Server:
                     if self.auth and secure:
                         caps.append(b"AUTH PLAIN")
                     if self.utf8:
-                        caps.extend([b"SMTPUTF8", b"8BITMIME"])
+                        caps.append(b"SMTPUTF8")
+                        if self.eightbit:
+                            caps.append(b"8BITMIME")
                     conn.sendall(b"".join(b"250-" + c + b"\r\n" for c in caps[:-1]) + b"250 " + caps[-1] + b"\r\n")
                 elif upper.startswith(b"HELO"):
                     conn.sendall(b"250 hello\r\n")
@@ -207,11 +210,15 @@ class Integration(unittest.TestCase):
         s = Server(utf8=False)
         self.assertTrue(s.run(utf8=True)["exception"].endswith("UnsupportedFeatureException"))
         self.assertFalse(any(c.startswith(b"MAIL FROM") for c in s.commands))
+        s = Server(utf8=True, eightbit=False)
+        self.assertTrue(s.run(utf8=True)["exception"].endswith("UnsupportedFeatureException"))
+        self.assertFalse(any(c.startswith(b"MAIL FROM") for c in s.commands))
         s = Server(utf8=True)
         self.assertEqual(s.run(utf8=True, override=True)["outcomes"], {"ü@example.org": "accepted"})
-        self.assertIn(b"MAIL FROM:<> SMTPUTF8\r\n", s.commands)
+        self.assertIn(b"MAIL FROM:<> SMTPUTF8 BODY=8BITMIME\r\n", s.commands)
         self.assertIn("RCPT TO:<ü@example.org>\r\n".encode(), s.commands)
-        msg = email.message_from_bytes(s.wire, policy=email.policy.default)
+        self.assertIn("<é@example.org>".encode("utf-8"), s.wire)
+        msg = email.message_from_string(s.wire.decode("utf-8"), policy=email.policy.SMTPUTF8)
         self.assertEqual(msg["From"].addresses[0].addr_spec, "é@example.org")
         self.assertEqual(msg["From"].addresses[0].display_name, "Å, B")
 

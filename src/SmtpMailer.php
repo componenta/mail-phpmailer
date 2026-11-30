@@ -35,11 +35,11 @@ final readonly class SmtpMailer implements MailerInterface
         $safeQuit = false;
         try {
             $this->connect($smtp);
-            if ($utf8 && !$smtp->getServerExt('SMTPUTF8')) {
-                throw new UnsupportedFeatureException('SMTP server does not advertise SMTPUTF8.');
+            if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {
+                throw new UnsupportedFeatureException('SMTP server must advertise SMTPUTF8 and 8BITMIME.');
             }
 
-            if (!$smtp->mail($envelope->sender?->email ?? '')) {
+            if (!$smtp->mail($envelope->sender->email ?? '')) {
                 $code = $smtp->replyCode();
                 $safeQuit = $code !== null && $code !== 421;
                 return SendResult::uniform($envelope, Reply::rejection($code) ?? RecipientStatus::TemporaryFailure);
@@ -127,19 +127,27 @@ final readonly class SmtpMailer implements MailerInterface
         $host = ($config->encryption === Encryption::ImplicitTls ? 'ssl://' : '') . $config->host;
         if (!$smtp->connect($host, $config->port, $config->timeout, $options)
             || $smtp->replyCode() !== 220
-            || !$smtp->hello($config->helo)
         ) {
             throw new TransportException('SMTP connection or greeting failed.');
         }
+        self::greet($smtp, $config->helo);
         if ($config->encryption === Encryption::StartTls) {
-            if (!$smtp->getServerExt('STARTTLS') || !$smtp->startTLS() || !$smtp->hello($config->helo)) {
+            if (!$smtp->getServerExt('STARTTLS') || !$smtp->startTLS()) {
                 throw new TransportException('Required SMTP STARTTLS negotiation failed.');
             }
+            self::greet($smtp, $config->helo);
         }
         if ($config->credentials !== null
             && !$smtp->authenticate($config->credentials->username, $config->credentials->password())
         ) {
             throw new TransportException('SMTP authentication failed.');
+        }
+    }
+
+    private static function greet(CheckedSmtp $smtp, string $helo): void
+    {
+        if (!$smtp->hello($helo)) {
+            throw new TransportException('SMTP greeting failed.');
         }
     }
 
