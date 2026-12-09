@@ -44,7 +44,7 @@ MUTANTS = [
     ("classify_5xx_as_temporary", REPLY, "return RecipientStatus::PermanentFailure;", "return RecipientStatus::TemporaryFailure;", "test_partial_recipients"),
     ("unconditional_helo_fallback", CHECKED, "if (!in_array($this->replyCode(), [500, 502, 504], true)) {", "if (false) {", "test_ehlo_fallback_only_for_complete_command_rejection"),
     ("skip_smtputf8_capability", SMTP, "if ($utf8 && (!$smtp->getServerExt('SMTPUTF8') || !$smtp->getServerExt('8BITMIME'))) {", "if (false) {", "test_smtputf8_capability"),
-    ("omit_8bitmime_parameter", CHECKED, "> SMTPUTF8 BODY=8BITMIME", "> SMTPUTF8", "test_smtputf8_capability"),
+    ("omit_8bitmime_parameter", CHECKED, "$commandstring .= ' BODY=8BITMIME';", "", "test_smtputf8_capability"),
     ("downgrade_starttls", SMTP, "if ($config->encryption === Encryption::StartTls) {", "if ($config->encryption === Encryption::StartTls && $smtp->getServerExt('STARTTLS')) {", "test_starttls_never_downgrades"),
     ("disable_peer_verification", TLS, "'verify_peer' => true", "'verify_peer' => false", "test_tls_authentication_and_certificate_validation"),
     ("disable_hostname_verification", TLS, "'verify_peer_name' => true", "'verify_peer_name' => false", "test_tls_authentication_and_certificate_validation"),
