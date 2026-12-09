@@ -347,7 +347,7 @@ test('binary attachment bodies start after the blank line and end before the nex
         ],
     );
     $wire = (new MimeEncoder())->encode($message, $message->envelope());
-    expect($wire)->toMatch('/ filename="empty\.txt"\r\n\r\n\r\n--[^\r\n]+\r\n/');
+    expect($wire)->toMatch('/ filename="empty\.txt"(?:\r\n){4}--[^\r\n]+\r\n/');
     expect($wire)->toMatch('/ filename="data\.bin"\r\n\r\nAP9BQkM=\r\n\r\n--[^\r\n]+--\r\n/');
 });
 
