@@ -66,6 +66,11 @@ class CheckedSmtp extends SMTP
             $this->dataStatus = RecipientStatus::Unknown;
         }
 
+        if ($command === 'MAIL FROM' && $this->do_smtputf8) {
+            // Keep PHPMailer's reverse path and options, adding the required body mode.
+            $commandstring .= ' BODY=8BITMIME';
+        }
+
         $this->expectAuthChallenge = in_array(334, (array) $expect, true);
         try {
             $ok = parent::sendCommand($command, $commandstring, $expect);
@@ -163,17 +168,6 @@ class CheckedSmtp extends SMTP
         } finally {
             $this->helo_rply = $original;
         }
-    }
-
-    /** @param string $from */
-    public function mail($from): bool
-    {
-        if (!$this->do_smtputf8) {
-            return parent::mail($from);
-        }
-        // RFC 6531 requires 8BITMIME capability and its MAIL parameter.
-        // The reverse path has already been validated by the core Address.
-        return $this->sendCommand('MAIL FROM', 'MAIL FROM:<' . $from . '> SMTPUTF8 BODY=8BITMIME', 250);
     }
 
     public function startTLS(): bool
