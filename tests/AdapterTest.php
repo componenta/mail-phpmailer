@@ -333,3 +333,63 @@ test('message identity uses every core-accepted sender domain without hostname r
         }
     }
 });
+
+
+test('binary attachment bodies start after the blank line and end before the next MIME boundary', function (): void {
+    $message = new Message(
+        new Address('from@example.org'),
+        'Attachment framing',
+        Body::plain('body'),
+        [new Address('to@example.org')],
+        attachments: [
+            new Attachment('empty.txt', ''),
+            new Attachment('data.bin', "\x00\xffABC"),
+        ],
+    );
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    expect($wire)->toMatch('/ filename="empty\.txt"\r\n\r\n\r\n--[^\r\n]+\r\n/');
+    expect($wire)->toMatch('/ filename="data\.bin"\r\n\r\nAP9BQkM=\r\n\r\n--[^\r\n]+--\r\n/');
+});
+
+test('attachment continuations contain complete UTF-8 characters and preserve literal punctuation', function (): void {
+    $filename = str_repeat('é', 7) . '% ' . str_repeat('界', 7) . '.bin';
+    $message = new Message(
+        new Address('from@example.org'),
+        'Attachment name',
+        Body::plain('body'),
+        [new Address('to@example.org')],
+        attachments: [new Attachment($filename, 'bytes')],
+    );
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    preg_match_all("/^ filename\\*([0-9]+)\\*=(?:UTF-8'')?([^\\r\\n;]+)/m", $wire, $parts, PREG_SET_ORDER);
+    expect(count($parts))->toBeGreaterThan(1);
+    $decoded = '';
+    foreach ($parts as $index => [, $sequence, $value]) {
+        expect((int) $sequence)->toBe($index);
+        $segment = rawurldecode($value);
+        expect(mb_check_encoding($segment, 'UTF-8'))->toBeTrue();
+        $decoded .= $segment;
+    }
+    expect($decoded)->toBe($filename);
+});
+
+test('quoted ASCII and extended attachment parameters preserve their distinct wire forms', function (): void {
+    $short = str_repeat('a', 60);
+    $long = $short . 'a';
+    $quoted = str_repeat('"', 32);
+    $message = new Message(
+        new Address('from@example.org'),
+        'Attachment name length',
+        Body::plain('body'),
+        [new Address('to@example.org')],
+        attachments: [
+            new Attachment($short, ''),
+            new Attachment($long, ''),
+            new Attachment($quoted, ''),
+        ],
+    );
+    $wire = (new MimeEncoder())->encode($message, $message->envelope());
+    expect($wire)->toContain(' filename="' . $short . '"' . "\r\n")
+        ->and($wire)->toContain(" filename*0*=UTF-8''" . str_repeat('a', 42) . ";\r\n filename*1*=" . str_repeat('a', 19))
+        ->and($wire)->toContain(' filename="' . str_repeat('\"', 32) . '"' . "\r\n");
+});

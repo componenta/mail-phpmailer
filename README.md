@@ -35,7 +35,11 @@ Use port 465 with Encryption::ImplicitTls. STARTTLS is mandatory by default; no 
 
 ## Development
 
-The core package is currently available from its Git repository (dev-main). This repository declares it explicitly for development. Before public release, publish a compatible core release and require the corresponding stable version. When consuming the development version in another project, configure the core VCS repository and allow that specific dev version in the root Composer project.
+Install the adapter and its compatible Mail 1.x dependency through Composer.
+
+```sh
+composer require componenta/mail-phpmailer
+```
 
 ```sh
 composer install
