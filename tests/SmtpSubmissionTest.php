@@ -25,7 +25,7 @@ function submitToFixture(
     string $helo = 'test.example.org',
 ): array {
     $process = proc_open(
-        ['python3', __DIR__ . '/serve.py', json_encode($options === [] ? new stdClass() : $options, JSON_THROW_ON_ERROR)],
+        ['python3', __DIR__ . '/serve.py', json_encode($options === [] ? new stdClass() : $options, JSON_THROW_ON_ERROR), $host],
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
         $pipes,
         __DIR__,

@@ -4,14 +4,21 @@ declare(strict_types=1);
 
 use Componenta\Mail\PHPMailer\Internal\ReplyReader;
 
-/** Exercise real blocking socket I/O, not a mocked SMTP response parser. */
-function readSocketReply(string $wire, bool $expectAuthChallenge = false): string
+/** @return array{resource, resource} */
+function replySocketPair(): array
 {
-    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    $family = PHP_OS_FAMILY === 'Windows' ? STREAM_PF_INET : STREAM_PF_UNIX;
+    $pair = stream_socket_pair($family, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
     if ($pair === false) {
         throw new RuntimeException('Cannot create socket fixture.');
     }
-    [$reader, $writer] = $pair;
+    return $pair;
+}
+
+/** Exercise real blocking socket I/O, not a mocked SMTP response parser. */
+function readSocketReply(string $wire, bool $expectAuthChallenge = false): string
+{
+    [$reader, $writer] = replySocketPair();
     try {
         $written = fwrite($writer, $wire);
         if ($written !== strlen($wire)) {
@@ -55,11 +62,7 @@ test('SMTP reply reader never returns partial, inconsistent or oversized replies
 });
 
 test('SMTP reply reader consumes exactly one response and leaves following bytes in the socket', function (): void {
-    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-    if ($pair === false) {
-        throw new RuntimeException('Cannot create socket fixture.');
-    }
-    [$reader, $writer] = $pair;
+    [$reader, $writer] = replySocketPair();
     try {
         fwrite($writer, "250 first\r\n550 second\r\n");
         expect(ReplyReader::read($reader, 1, 1))->toBe("250 first\r\n");
@@ -79,15 +82,14 @@ test('SMTP reply reader consumes exactly one response and leaves following bytes
  */
 function readDelayedReply(array $writes, int $timeout, int $limit): string
 {
-    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-    if ($pair === false) {
+    // A socket passed as php://fd/3 cannot be used by a Windows child.
+    $listener = stream_socket_server('tcp://127.0.0.1:0');
+    if ($listener === false) {
         throw new RuntimeException('Cannot create delayed reply socket fixture.');
     }
-    [$reader, $writer] = $pair;
     $script = <<<'PHP'
-$socket = fopen('php://fd/3', 'wb');
+$socket = stream_socket_client('tcp://' . $argv[2], $errno, $error, 5);
 $writes = json_decode($argv[1], true, flags: JSON_THROW_ON_ERROR);
-fwrite(STDOUT, "ready\n");
 foreach ($writes as [$delay, $bytes]) {
     usleep((int) ($delay * 1000000));
     if (@fwrite($socket, $bytes) === false) {
@@ -96,26 +98,30 @@ foreach ($writes as [$delay, $bytes]) {
 }
 fclose($socket);
 PHP;
-    $process = proc_open([PHP_BINARY, '-r', $script, json_encode($writes, JSON_THROW_ON_ERROR)],
-        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'], 3 => $writer], $pipes);
-    fclose($writer);
-    if (!is_resource($process)) {
-        fclose($reader);
-        throw new RuntimeException('Cannot start delayed reply fixture.');
-    }
-    fclose($pipes[0]);
     try {
-        stream_set_timeout($pipes[1], 5);
-        if (fgets($pipes[1]) !== "ready\n") {
-            throw new RuntimeException('Delayed reply fixture did not start.');
+        $process = proc_open(
+            [PHP_BINARY, '-r', $script, json_encode($writes, JSON_THROW_ON_ERROR), stream_socket_get_name($listener, false)],
+            [], $pipes,
+        );
+        if (!is_resource($process)) {
+            throw new RuntimeException('Cannot start delayed reply fixture.');
         }
-        return ReplyReader::read($reader, $timeout, $limit);
+        try {
+            $reader = stream_socket_accept($listener, 5);
+            if ($reader === false) {
+                throw new RuntimeException('Delayed reply fixture did not connect.');
+            }
+            try {
+                return ReplyReader::read($reader, $timeout, $limit);
+            } finally {
+                fclose($reader);
+            }
+        } finally {
+            proc_terminate($process);
+            proc_close($process);
+        }
     } finally {
-        fclose($reader);
-        proc_terminate($process);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        proc_close($process);
+        fclose($listener);
     }
 }
 
@@ -234,11 +240,7 @@ test('SMTP reply reader refuses stream configuration and read failures without l
 });
 
 test('an expired response budget never consumes pending socket bytes', function (): void {
-    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-    if ($pair === false) {
-        throw new RuntimeException('Cannot create reply fixture socket.');
-    }
-    [$reader, $writer] = $pair;
+    [$reader, $writer] = replySocketPair();
     try {
         fwrite($writer, "250 pending\r\n");
         expect(ReplyReader::read($reader, 1, 0))->toBe('');
@@ -250,11 +252,7 @@ test('an expired response budget never consumes pending socket bytes', function 
 });
 
 test('reader restores the normal socket timeout after a successful response', function (): void {
-    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-    if ($pair === false) {
-        throw new RuntimeException('Cannot create reply fixture socket.');
-    }
-    [$reader, $writer] = $pair;
+    [$reader, $writer] = replySocketPair();
     try {
         fwrite($writer, "250 ready\r\n");
         expect(ReplyReader::read($reader, 3, 1))->toBe("250 ready\r\n");

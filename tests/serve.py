@@ -36,9 +36,8 @@ def main():
             options["replies"] = {key: value.encode("utf-8") if value is not None else None for key, value in options["replies"].items()}
 
         server = Server(**options)
-        server.sock.settimeout(2)
+        server.start(sys.argv[2], timeout=2)
         print(json.dumps({"port": server.port, "ca": cert}), flush=True)
-        server.thread.start()
         server.thread.join(8)
         if server.thread.is_alive():
             raise RuntimeError("SMTP server failed to stop")

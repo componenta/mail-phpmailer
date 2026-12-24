@@ -45,13 +45,21 @@ class Server:
         self.wire = b""
         self.errors = []
         self.owns_listener = listener is None
-        self.sock = listener if listener is not None else socket.socket()
-        if self.owns_listener:
-            self.sock.bind(("127.0.0.1", 0))
-            self.sock.listen(1)
-            self.sock.settimeout(5)
+        self.sock = listener
+
+    def start(self, host, timeout=5):
+        # Match the client's first loopback address. On dual-stack hosts a
+        # failed IPv6 attempt can consume the whole SMTP connection budget.
+        family, _, _, _, address = socket.getaddrinfo(host, 0, type=socket.SOCK_STREAM)[0]
+        if address[0] not in ("127.0.0.1", "::1"):
+            raise ValueError("Expected a loopback address")
+        self.sock = socket.socket(family, socket.SOCK_STREAM)
+        self.sock.bind(address)
+        self.sock.listen(1)
+        self.sock.settimeout(timeout)
         self.port = self.sock.getsockname()[1]
         self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
 
     def serve(self):
         conn = None
@@ -191,7 +199,7 @@ class Server:
                 else:
                     conn.sendall(b"500 unexpected\r\n")
             stream.close()
-        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+        except (ssl.SSLError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             # Expected on negative TLS/early-close tests.
             pass
         except Exception as exc:
@@ -203,7 +211,7 @@ class Server:
                 self.sock.close()
 
     def run(self, **kwargs):
-        self.thread.start()
+        self.start(kwargs.get("host", "127.0.0.1"))
         proc = subprocess.run(
             ["php", str(ROOT / "tests/probe.php")],
             input=json.dumps({"port": self.port, **kwargs}),

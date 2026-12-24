@@ -59,7 +59,8 @@ foreach ([
     ['SMTP reply: 512 octets', '250 ' . str_repeat('x', 506) . "\r\n", 200],
     ['SMTP reply: 128 lines', str_repeat("250-extension\r\n", 127) . "250 last\r\n", 100],
 ] as [$label, $reply, $iterations]) {
-    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    $family = PHP_OS_FAMILY === 'Windows' ? STREAM_PF_INET : STREAM_PF_UNIX;
+    $pair = stream_socket_pair($family, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
     if ($pair === false) {
         throw new RuntimeException('Cannot create SMTP reply benchmark socket.');
     }
