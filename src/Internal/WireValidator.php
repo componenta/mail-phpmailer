@@ -6,6 +6,10 @@ namespace Componenta\Mail\PHPMailer\Internal;
 
 use Componenta\Mail\Exception\{TransportException, UnsupportedFeatureException};
 
+use function preg_match;
+use function strpos;
+use function substr;
+
 /** Validate the completed wire message before any SMTP connection. @internal */
 final class WireValidator
 {

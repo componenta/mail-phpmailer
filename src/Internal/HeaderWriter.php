@@ -6,6 +6,12 @@ namespace Componenta\Mail\PHPMailer\Internal;
 
 use Componenta\Mail\Exception\UnsupportedFeatureException;
 
+use function implode;
+use function preg_match;
+use function str_contains;
+use function str_starts_with;
+use function trim;
+
 /** Format only the core model's header fields; PHPMailer supplies MIME structure. @internal */
 final class HeaderWriter
 {

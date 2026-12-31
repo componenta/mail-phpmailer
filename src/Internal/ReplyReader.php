@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Componenta\Mail\PHPMailer\Internal;
 
+use function min;
+use function str_ends_with;
+
 /**
  * Read one complete, bounded reply from a blocking SMTP socket.
  *

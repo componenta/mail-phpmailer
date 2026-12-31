@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/../tests/parse_wire.php';
 
 /**
  * @param Closure(): mixed $operation
@@ -34,19 +35,49 @@ printf("PHP %s | %s | median of 5 samples | CLI OPcache=%s\n", PHP_VERSION, PHP_
 use Componenta\Mail\{Address, Attachment, Body, Message};
 use Componenta\Mail\PHPMailer\Internal\{MimeEncoder, ReplyReader};
 
+function measureMime(string $label, MimeEncoder $encoder, Message $message, int $iterations, int $recipientCount, int $size = 0): void
+{
+    $operation = static fn(): string => $encoder->encode($message, $message->envelope());
+    $decoded = parseWire($operation());
+    $recipients = [];
+    for ($i = 1; $i <= $recipientCount; ++$i) {
+        $recipients[] = [$recipientCount === 1 ? 'to@example.org' : "user$i@example.net", ''];
+    }
+    $tree = ['multipart/alternative', ['text/plain', 'text/html']];
+    if ($size > 0) {
+        $tree = ['multipart/mixed', [$tree, 'application/octet-stream']];
+    }
+    if ($decoded['defects'] !== [] || $decoded['tree'] !== $tree ||
+        ($decoded['addresses']['to'] ?? null) !== $recipients ||
+        isset($decoded['headers']['cc']) || isset($decoded['headers']['bcc'])) {
+        throw new RuntimeException("Unexpected MIME structure or recipients for $label.");
+    }
+    $parts = $decoded['parts'];
+    if (base64_decode($parts[0]['content'], true) !== 'Hello' ||
+        base64_decode($parts[1]['content'], true) !== '<p>Hello</p>') {
+        throw new RuntimeException("Incorrect text or HTML for $label.");
+    }
+    if ($size > 0 && ($parts[2]['disposition'] !== 'attachment' || $parts[2]['filename'] !== 'data.bin' ||
+        base64_decode($parts[2]['content'], true) !== str_repeat('x', $size))) {
+        throw new RuntimeException("Incorrect attachment for $label.");
+    }
+    unset($parts, $decoded, $recipients);
+    measure($label, $operation, $iterations);
+}
+
 $encoder = new MimeEncoder();
 $from = new Address('from@example.org', 'Sender');
 $recipients = [new Address('to@example.org')];
 $body = Body::html('<p>Hello</p>', 'Hello');
 $plain = new Message($from, 'Subject', $body, $recipients);
-measure('MIME: small multipart', static fn() => $encoder->encode($plain, $plain->envelope()), 500);
+measureMime('MIME: small multipart', $encoder, $plain, 500, 1);
 $many = array_map(static fn(int $i): Address => new Address("user$i@example.net"), range(1, 1000));
 $bulk = new Message($from, 'Subject', $body, $many);
-measure('MIME: 1000 recipients', static fn() => $encoder->encode($bulk, $bulk->envelope()), 30);
+measureMime('MIME: 1000 recipients', $encoder, $bulk, 30, 1000);
 foreach ([1024 * 1024 => 30, 10 * 1024 * 1024 => 5] as $size => $iterations) {
     $message = new Message($from, 'Subject', $body, $recipients,
         attachments: [new Attachment('data.bin', str_repeat('x', $size))]);
-    measure('MIME: attachment ' . ($size / 1048576) . ' MiB', static fn() => $encoder->encode($message, $message->envelope()), $iterations);
+    measureMime('MIME: attachment ' . ($size / 1048576) . ' MiB', $encoder, $message, $iterations, 1, $size);
 }
 
 

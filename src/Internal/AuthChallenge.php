@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Componenta\Mail\PHPMailer\Internal;
 
+use function str_ends_with;
+use function str_starts_with;
+use function substr;
+
 /** Validate RFC 4954 challenges before PHPMailer uses their contents. @internal */
 final class AuthChallenge
 {

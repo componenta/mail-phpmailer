@@ -6,6 +6,10 @@ namespace Componenta\Mail\PHPMailer\Internal;
 
 use Componenta\Mail\RecipientStatus;
 
+use function preg_match;
+use function str_ends_with;
+use function substr;
+
 /** @internal */
 final class Reply
 {

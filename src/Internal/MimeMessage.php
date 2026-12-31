@@ -8,6 +8,10 @@ use Componenta\Mail\{Address, Message};
 use Componenta\Mail\Exception\InvalidMessageException;
 use PHPMailer\PHPMailer\PHPMailer;
 
+use function implode;
+use function preg_match;
+use function str_contains;
+
 /** Uses PHPMailer for MIME construction; only adapts semantics PHPMailer does not preserve. @internal */
 final class MimeMessage extends PHPMailer
 {

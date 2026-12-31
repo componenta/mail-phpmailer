@@ -8,6 +8,8 @@ use Componenta\Mail\{Envelope, Message};
 use Componenta\Mail\Exception\{MailExceptionInterface, TransportException, UnsupportedFeatureException};
 use PHPMailer\PHPMailer\{Exception, PHPMailer};
 
+use function str_starts_with;
+
 /** @internal */
 final class MimeEncoder
 {
